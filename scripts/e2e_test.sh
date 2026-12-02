@@ -10,7 +10,7 @@ cp /opt/orig/Pdg2Pic.exe /srv/vendor/Pdg2Pic.exe
 Xvfb :99 -screen 0 1024x768x16 &
 sleep 2
 export DISPLAY=:99
-export PDG2PDF_CONVERTER=wine_pdg2pic
+export PDG2PDF_CONVERTER=auto
 export PDG2PIC_EXE=/srv/vendor/Pdg2Pic.exe
 export WINEDEBUG=-1
 
@@ -19,7 +19,7 @@ WEB=$!
 trap 'kill $WEB 2>/dev/null; wineserver -k 2>/dev/null || true' EXIT
 sleep 4
 
-JOB=$(curl -s -F "file=@${BOOK_ZIP}" http://127.0.0.1:8000/api/jobs | python3 -c 'import sys,json;print(json.load(sys.stdin)["job_id"])')
+JOB=$(curl -s -F "file=@${BOOK_ZIP}" -F "backend=wine_pdg2pic" http://127.0.0.1:8000/api/jobs | python3 -c 'import sys,json;print(json.load(sys.stdin)["job_id"])')
 echo "job: $JOB"
 
 for i in $(seq 1 40); do
@@ -30,5 +30,6 @@ for i in $(seq 1 40); do
     sleep 5
 done
 
+echo "$STATUS" | python3 -c 'import sys,json; j=json.load(sys.stdin); assert j["status"] == "done" and j["meta"]["backend"] == "wine_pdg2pic"'
 curl -s -o /tmp/result.pdf "http://127.0.0.1:8000/api/jobs/$JOB/download"
 head -c 8 /tmp/result.pdf | grep -q "%PDF" && echo "E2E OK: /tmp/result.pdf ($(wc -c < /tmp/result.pdf) bytes)" || { echo "E2E FAIL: not a PDF"; exit 1; }

@@ -94,8 +94,9 @@ class JobRunner:
             extracted = await asyncio.to_thread(
                 extract_any, src, work / "book", passwords
             )
+            backend = job.meta.get("backend", self.backend)
             ocr = bool(job.meta.get("ocr")) or None
-            pdf = await get_converter(self.backend).convert(
+            pdf = await get_converter(backend).convert(
                 extracted, work / "out", ocr=ocr
             )
             result = RESULT_DIR / f"{job.id}.pdf"
@@ -107,7 +108,7 @@ class JobRunner:
                 "archive_format": extracted.fmt,
                 "archive_password_used": extracted.password is not None,
                 "extracted_files": extracted.file_count,
-                "backend": self.backend,
+                "backend": backend,
                 "ocr": bool(job.meta.get("ocr")),
             }
         except Exception as exc:  # noqa: BLE001 - report any failure to the UI

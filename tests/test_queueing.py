@@ -16,7 +16,7 @@ import app.queueing as queueing  # noqa: E402
 
 
 class JobRunnerTest(unittest.TestCase):
-    def test_full_job_moves_result_and_cleans_work(self):
+    def run_conversion(self, global_backend: str, job_backend: str | None = None):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             job_dir = root / "jobs"
@@ -27,10 +27,12 @@ class JobRunnerTest(unittest.TestCase):
             job = Job.new("book.zip")
             stored = f"{job.id}_book.zip"
             job.meta = {"stored": stored, "ocr": False}
+            if job_backend is not None:
+                job.meta["backend"] = job_backend
             save(job_dir, job)
             with zipfile.ZipFile(upload_dir / stored, "w") as archive:
                 archive.writestr("000001.pdg", b"page")
-            runner = queueing.JobRunner("echo")
+            runner = queueing.JobRunner(global_backend)
             with patch.multiple(
                 queueing, JOB_DIR=job_dir, UPLOAD_DIR=upload_dir,
                 RESULT_DIR=result_dir, WORK_DIR=work_dir,
@@ -39,8 +41,15 @@ class JobRunnerTest(unittest.TestCase):
                 asyncio.run(runner._run(job.id))
             finished = load(job_dir, job.id)
             self.assertEqual(finished.status, "done")
+            self.assertEqual(finished.meta["backend"], "echo")
             self.assertTrue((result_dir / f"{job.id}.pdf").read_bytes().startswith(b"%PDF"))
             self.assertFalse((work_dir / job.id).exists())
+
+    def test_job_backend_overrides_global_default(self):
+        self.run_conversion(global_backend="native", job_backend="echo")
+
+    def test_legacy_job_uses_global_default(self):
+        self.run_conversion(global_backend="echo")
 
     def test_missing_job_does_not_propagate_to_queue_loop(self):
         runner = queueing.JobRunner("echo")

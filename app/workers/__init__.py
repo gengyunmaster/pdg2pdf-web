@@ -8,6 +8,7 @@ from .native_engine import NativeEngineConverter
 from .wine_pdg2pic import WinePdg2PicConverter
 
 logger = logging.getLogger(__name__)
+USER_BACKENDS = ("auto", "native", "wine_pdg2pic")
 
 
 class AutoConverter:

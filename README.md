@@ -16,6 +16,9 @@ Linux Docker container; users only need a browser.
   including low-bit-depth images), CCITT G4 bitonal encoding, uniform page
   width, nested PDF bookmarks, BookInfo
   appendix page, CJK text rendering.
+- **Per-book backend selection** in the UI: automatic mode, the self-developed
+  native engine, or the Windows Pdg2Pic program under Wine. The selected
+  backend is persisted with the job and shown in its status.
 - **Automatic fallback** to a Wine wrapper around the original freeware
   `Pdg2Pic` for the encrypted V2 container family that the engine does not
   handle yet (see `docs/FORMAT.md` §6b).
@@ -33,7 +36,7 @@ Browser ──upload archive──▶ FastAPI ──job queue──▶ Worker �
                               └── job status / download ◀┘
 ```
 
-Backends (`PDG2PDF_CONVERTER` selects, default `auto`):
+Backends (`PDG2PDF_CONVERTER` sets the server-wide default, initially `auto`):
 
 - `auto` — run the native engine; if any page uses an unsupported payload or
   image encoding, fall back to the Wine wrapper for that book.
@@ -42,6 +45,21 @@ Backends (`PDG2PDF_CONVERTER` selects, default `auto`):
 - `wine_pdg2pic` — the wrapper only (see "Wine wrapper backend" below).
 - `echo` — self-test backend that emits a tiny blank PDF (no Wine, no
   engine; useful for development).
+
+The upload form's **Backend** selector overrides the default per book with
+`auto`, `native`, or `wine_pdg2pic`. **Server default** preserves the
+configured backend (including `echo` during development). Native-only jobs
+fail instead of silently falling back; Wine-only jobs always use Pdg2Pic and
+therefore cannot add the Tesseract OCR layer. The API accepts the same
+selection as a multipart form field, for example:
+
+```bash
+curl -F 'file=@book.zip' -F 'backend=native' http://localhost:8000/api/jobs
+```
+
+`GET /api/config` reports the default backend and whether the BYOB Pdg2Pic
+executable is available. Invalid user-supplied backend names are rejected;
+`echo` is only available as an operator-configured default.
 
 Repository layout:
 
@@ -93,8 +111,11 @@ Notes:
   need the Wine fallback (the encrypted V2 container family) will fail with a
   clear error, everything else converts fine.
 - The archive password word list is bundled — nothing else to prepare.
+- Choose **Backend** per upload: automatic, native-only, or Windows Pdg2Pic.
+  Pdg2Pic requires the BYOB executable described above.
 - Check **"OCR text layer"** in the UI when you want selectable/searchable
-  text; expect the conversion to take much longer.
+  text; expect the conversion to take much longer. OCR is disabled for a
+  forced Wine-only conversion and is not added on an automatic Wine fallback.
 
 ## Offline deployment (export / import)
 
@@ -138,7 +159,7 @@ Environment variables (set them in `docker-compose.yml` or via `-e`):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PDG2PDF_CONVERTER` | `auto` | Backend: `auto`, `native`, `wine_pdg2pic`, `echo`. |
+| `PDG2PDF_CONVERTER` | `auto` | Default backend: `auto`, `native`, `wine_pdg2pic`, `echo`; users can override per book except `echo`. |
 | `PDG2PIC_EXE` | `/srv/vendor/Pdg2Pic.exe` | Path to the deployer-provided binary (BYOB). |
 | `PDG2PDF_OCR` | off | Default OCR setting; the web UI checkbox decides per book. |
 | `PDG2PDF_PASSWORD_LIST` | bundled `wordlists/archive-passwords.txt` | One archive password per line, tried in order for encrypted archives. |
