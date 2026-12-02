@@ -132,9 +132,7 @@
     font-size: 0.84rem; color: var(--text-dim); cursor: pointer; user-select: none;
   }
   label.ocr:hover { color: var(--text); }
-  label.ocr.disabled { opacity: .45; cursor: not-allowed; }
   label.ocr input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
-  label.ocr.disabled input { cursor: not-allowed; }
 
   #msg { font-size: 0.82rem; color: var(--text-dim); font-family: var(--mono); }
 
@@ -236,7 +234,7 @@
           <option id="backend-wine" value="wine_pdg2pic">Windows Pdg2Pic (Wine)</option>
         </select>
       </label>
-      <label class="ocr" id="ocr-label"><input type="checkbox" id="ocr"> OCR text layer <span style="color:var(--text-faint)">(native path; slower)</span></label>
+      <label class="ocr"><input type="checkbox" id="ocr"> OCR text layer <span style="color:var(--text-faint)">(all backends; slower)</span></label>
       <button id="upload" class="primary">Convert</button>
       <span id="msg"></span>
     </div>
@@ -258,15 +256,6 @@ const backendSelect = document.getElementById('backend');
 const ocrCheckbox = document.getElementById('ocr');
 let pending = null;
 
-function syncOcrAvailability() {
-  const wineOnly = backendSelect.value === 'wine_pdg2pic';
-  ocrCheckbox.disabled = wineOnly;
-  if (wineOnly) ocrCheckbox.checked = false;
-  document.getElementById('ocr-label').classList.toggle('disabled', wineOnly);
-  ocrCheckbox.title = wineOnly ? 'OCR is available on the native engine path only.' : '';
-}
-backendSelect.addEventListener('change', syncOcrAvailability);
-
 async function loadConfig() {
   try {
     const res = await fetch('/api/config');
@@ -279,7 +268,6 @@ async function loadConfig() {
     if (!config.wine_available) {
       wineOption.textContent = 'Windows Pdg2Pic (Wine; executable not installed)';
       if (backendSelect.value === 'wine_pdg2pic') backendSelect.value = '';
-      syncOcrAvailability();
     }
   } catch (error) {
     console.error('Could not load server configuration:', error);
@@ -380,7 +368,6 @@ async function upload() {
 }
 
 document.getElementById('upload').onclick = upload;
-syncOcrAvailability();
 loadConfig();
 refresh();
 setInterval(() => { if (!document.hidden) refresh(); }, 3000);

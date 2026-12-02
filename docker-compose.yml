@@ -1,5 +1,6 @@
 services:
   pdg2pdf:
+    image: pdg2pdf-web:latest
     build:
       context: .
       dockerfile: docker/Dockerfile

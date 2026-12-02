@@ -22,9 +22,11 @@ Linux Docker container; users only need a browser.
 - **Automatic fallback** to a Wine wrapper around the original freeware
   `Pdg2Pic` for the encrypted V2 container family that the engine does not
   handle yet (see `docs/FORMAT.md` §6b).
-- **Optional OCR text layer** (Tesseract, `chi_sim` + `eng`): per-book
-  checkbox in the web UI or `PDG2PDF_OCR=1`; adds selectable, searchable
-  hidden text. Slower — roughly 5–15 s per page.
+- **Optional OCR text layer on every conversion backend** (Tesseract,
+  `chi_sim` + `eng`): per-book checkbox or `PDG2PDF_OCR=1`; adds selectable,
+  searchable hidden text. Native pages are OCR'd during conversion; Pdg2Pic
+  and existing PDFs are rendered and overlaid afterward, preserving their
+  original image streams and bookmarks. Slower — roughly 5–15 s per page.
 - Self-hosted single container; jobs are queued one at a time and survive
   restarts.
 
@@ -49,9 +51,10 @@ Backends (`PDG2PDF_CONVERTER` sets the server-wide default, initially `auto`):
 The upload form's **Backend** selector overrides the default per book with
 `auto`, `native`, or `wine_pdg2pic`. **Server default** preserves the
 configured backend (including `echo` during development). Native-only jobs
-fail instead of silently falling back; Wine-only jobs always use Pdg2Pic and
-therefore cannot add the Tesseract OCR layer. The API accepts the same
-selection as a multipart form field, for example:
+fail instead of silently falling back. OCR can be enabled with every public
+backend: the native engine adds text during conversion, while Pdg2Pic output
+is post-processed with Poppler, Tesseract and pypdf. The API accepts the
+backend selection as a multipart form field, for example:
 
 ```bash
 curl -F 'file=@book.zip' -F 'backend=native' http://localhost:8000/api/jobs
@@ -113,9 +116,9 @@ Notes:
 - The archive password word list is bundled — nothing else to prepare.
 - Choose **Backend** per upload: automatic, native-only, or Windows Pdg2Pic.
   Pdg2Pic requires the BYOB executable described above.
-- Check **"OCR text layer"** in the UI when you want selectable/searchable
-  text; expect the conversion to take much longer. OCR is disabled for a
-  forced Wine-only conversion and is not added on an automatic Wine fallback.
+- Check **"OCR text layer"** with any backend when you want selectable or
+  searchable text. This also covers automatic Wine fallbacks; expect the
+  conversion to take much longer.
 
 ## Offline deployment (export / import)
 
@@ -128,7 +131,7 @@ Export the image on the machine that built it (the archive is ~1–2 GB):
 
 ```bash
 docker compose build
-docker save pdg2pdf-web-pdg2pdf | gzip > pdg2pdf-web.tar.gz
+docker save pdg2pdf-web:latest | gzip > pdg2pdf-web.tar.gz
 ```
 
 Copy `pdg2pdf-web.tar.gz` to the target machine by any means (USB, scp …).
@@ -140,7 +143,7 @@ Import and run on the target machine (works fully offline):
 ```bash
 gunzip -c pdg2pdf-web.tar.gz | docker load
 
-docker run -d --name pdg2pdf --restart unless-stopped   -p 8000:8000   -v pdg2pdf-data:/srv/data   -e PDG2PDF_CONVERTER=auto   pdg2pdf-web-pdg2pdf:latest
+docker run -d --name pdg2pdf --restart unless-stopped   -p 8000:8000   -v pdg2pdf-data:/srv/data   -e PDG2PDF_CONVERTER=auto   pdg2pdf-web:latest
 ```
 
 Open `http://<host>:8000`.
@@ -234,8 +237,9 @@ pip install -r requirements.txt
 PDG2PDF_CONVERTER=echo uvicorn app.main:app --reload
 ```
 
-Tests (Python standard library only; Poppler integration tests run when
-`pdfimages`/`pdftotext` are installed and are skipped otherwise):
+Tests use the Python standard library for unit coverage. Optional integration
+tests run when Poppler, Tesseract and/or pypdf are available (all are included
+in the Docker image) and are skipped when those tools are absent:
 
 ```bash
 python3 -m unittest discover -s tests
@@ -250,7 +254,7 @@ docker compose build
 docker run --rm -v "$PWD/vendor:/opt/orig:ro" \
   -v /path/to/sample.zip:/opt/fake/sample.zip:ro \
   -v "$PWD/scripts:/srv/scripts:ro" \
-  pdg2pdf-web-pdg2pdf sh -c \
+  pdg2pdf-web sh -c \
   'cp /opt/orig/Pdg2Pic.exe /srv/vendor/ && cp /opt/fake/sample.zip /tmp/ && BOOK_ZIP=/tmp/sample.zip sh /srv/scripts/e2e_test.sh'
 ```
 
@@ -272,7 +276,8 @@ The `driver/` directory also contains the recon tools (`windowdump`,
 - DjVu / JPEG2000 payloads: not present in our calibration corpus; the
   engine raises `UnsupportedPayload` and the `auto` backend falls back.
 - OCR quality depends on Tesseract (`chi_sim`); weak on old prints and
-  handwriting. The OCR layer is applied on the native-engine path only.
+  handwriting. Post-processing large Pdg2Pic PDFs is CPU-intensive because
+  every page is rendered and recognized; blank pages may have no text layer.
 - Page width follows valid image density metadata, with a 300 DPI fallback
   when density is missing or invalid. Unrecovered proprietary header fields
   may still affect scaling on uncommon variants (see `docs/FORMAT.md` §6).

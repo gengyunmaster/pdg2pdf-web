@@ -16,7 +16,10 @@ class NativeEngineConverter:
 
     async def convert(self, extracted: Extraction, out_dir: Path,
                       ocr: bool = False) -> Path:
-        book = book_root_or_raise(extracted)
+        try:
+            book = book_root_or_raise(extracted)
+        except RuntimeError as exc:
+            raise FallbackToWine(str(exc)) from exc
         if not book_supported(book):
             raise FallbackToWine("native engine does not support every page")
         result = out_dir / "book.pdf"

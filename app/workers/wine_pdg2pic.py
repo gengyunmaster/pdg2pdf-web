@@ -34,6 +34,14 @@ TIMEOUT = int(os.environ.get("PDG2PDF_CONVERT_TIMEOUT", "1800"))
 _IMG_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
 
 
+async def _apply_ocr(result: Path, enabled: bool) -> Path:
+    if enabled:
+        from engine.ocr import ocr_pdf
+
+        await asyncio.to_thread(ocr_pdf, result)
+    return result
+
+
 def _book_root_lenient(extracted: Extraction) -> Path:
     """Common root of the book files (may contain images or PDFs)."""
     pdgs = find_pdg_files(extracted.extract_dir)
@@ -83,7 +91,7 @@ class WinePdg2PicConverter:
             out_dir.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(direct, result)
             print(f"[worker] archive already contains a PDF: {direct}", flush=True)
-            return result
+            return await _apply_ocr(result, ocr)
         book = book_root_or_raise(extracted)
         print(f"[worker] book root: {book}", flush=True)
         stage = out_dir.parent / "wine"
@@ -164,7 +172,7 @@ class WinePdg2PicConverter:
             pdf.unlink()
         except OSError:
             pass
-        return result
+        return await _apply_ocr(result, ocr)
 
 
 
