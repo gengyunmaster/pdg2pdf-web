@@ -8,9 +8,8 @@ missing the page is emitted without a text layer rather than failing.
 """
 from __future__ import annotations
 
-import glob
-import os
 import shutil
+import struct
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -35,18 +34,18 @@ def _render_gray(page: Page, tmpdir: str) -> Path | None:
     pdf_path.write_bytes(write_pdf([page]))
     prefix = Path(tmpdir) / "render"
     proc = subprocess.run(
-        ["pdftoppm", "-r", str(max(72, page.dpi)), "-gray", "-png",
-         str(pdf_path), str(prefix)],
+        ["pdftoppm", "-r", str(max(72, round(page.dpi))), "-gray", "-png",
+         "-singlefile", str(pdf_path), str(prefix)],
         capture_output=True, timeout=180,
     )
-    if proc.returncode != 0:
-        return None
-    outs = sorted(glob.glob(str(prefix) + "*.png"))
-    return Path(outs[0]) if outs else None
+    output = prefix.with_suffix(".png")
+    return output if proc.returncode == 0 and output.is_file() else None
 
 
 def _tsv_words(tsv: str, w_px: int, h_px: int, w_pt: float,
                h_pt: float) -> list[Word]:
+    if not w_px or not h_px:
+        return []
     sx, sy = w_pt / w_px, h_pt / h_px
     out: list[Word] = []
     for line in tsv.splitlines()[1:]:
@@ -63,7 +62,7 @@ def _tsv_words(tsv: str, w_px: int, h_px: int, w_pt: float,
         out.append(Word(left * sx,
                         h_pt - (top + height) * sy,
                         max(4.0, height * sy),
-                        f[11].strip()))
+                        "\t".join(f[11:]).strip()))
     return out
 
 
@@ -88,14 +87,19 @@ def ocr_page(page: Page, langs: str = "chi_sim+eng") -> bytes | None:
             img = _render_gray(page, tmp)
             if img is None:
                 return None
+            with img.open("rb") as rendered:
+                header = rendered.read(24)
+            if len(header) < 24 or not header.startswith(b"\x89PNG\r\n\x1a\n"):
+                return None
+            render_width, render_height = struct.unpack(">II", header[16:24])
             proc = subprocess.run(
                 ["tesseract", str(img), "stdout", "-l", langs, "tsv"],
                 capture_output=True, text=True, timeout=300,
             )
             if proc.returncode != 0:
                 return None
-            words = _tsv_words(proc.stdout, page.width_px,
-                               page.height_px, w_pt, h_pt)
+            words = _tsv_words(proc.stdout, render_width,
+                               render_height, w_pt, h_pt)
     except Exception:
         return None
     if not words:

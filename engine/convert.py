@@ -1,8 +1,7 @@
 """Engine orchestration: a folder of PDG pages -> one PDF.
 
-Milestone 1 supports payloads that are complete image formats (JPEG, PNG).
-CCITT/JPEG2000/DjVu/TIFF payloads and text-type (ZIP) books raise
-UnsupportedPayload so the caller can fall back to the wrapper backend.
+JPEG and PNG payloads are handled natively. Other containers and text-type
+books raise UnsupportedPayload so the caller can use the wrapper backend.
 """
 from __future__ import annotations
 
@@ -12,8 +11,8 @@ import sys
 import zlib
 from pathlib import Path
 
-from .imgdec import UnsupportedImage, jpeg_info, png_decode
-from .pdfdoc import OutlineEntry, Page, TextPage, write_pdf
+from .imgdec import UnsupportedImage, jpeg_details, png_decode
+from .pdfdoc import OutlineEntry, Page, TextPage, write_pdf_file
 from .pdgspec import default_bookmarks, list_pages, sniff_file
 
 
@@ -50,15 +49,21 @@ def _load_page(path: Path) -> Page:
     kind = sniff_file(path)
     data = path.read_bytes()
     if kind == "jpeg":
-        w, h, dpi = jpeg_info(data)
-        return Page(w, h, dpi, "/DeviceRGB", 8,
+        w, h, dpi, components = jpeg_details(data)
+        if components == 1:
+            colorspace = "/DeviceGray"
+        elif components == 3:
+            colorspace = "/DeviceRGB"
+        else:
+            raise UnsupportedImage(f"unsupported JPEG components={components}")
+        return Page(w, h, dpi, colorspace, 8,
                     _strip_app14(data), "/DCTDecode")
     if kind == "png":
         w, h, dpi, cs, bits, raw = png_decode(data)
         if bits == 1:
             from .ccitt import encode_g4  # noqa: PLC0415
             g4 = encode_g4(raw, w, h)
-            parms = f"<< /K -1 /Columns {w} /Rows {h} >>"
+            parms = f"<< /K -1 /Columns {w} /Rows {h} /BlackIs1 true >>"
             return Page(w, h, dpi, cs, 1, g4, "/CCITTFaxDecode",
                         decode_parms=parms)
         return Page(w, h, dpi, cs, bits, zlib.compress(raw), "/FlateDecode")
@@ -81,7 +86,6 @@ def book_supported(src_dir: Path) -> bool:
     """True when every page is a self-describing image (jpeg/png). The
     encrypted V2 'HH' container family and DjVu/JP2/TIFF payloads are not
     yet handled by the self-developed engine."""
-    from .pdgspec import sniff_file
     pages = list_pages(src_dir)
     if not pages:
         return False
@@ -140,7 +144,7 @@ def convert_book(src_dir: Path, out_pdf: Path,
                     for title, idx in
                     default_bookmarks([p.name for p in pages_src])]
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
-    out_pdf.write_bytes(write_pdf(pages, outlines=outlines))
+    write_pdf_file(out_pdf, pages, outlines=outlines)
     return len(pages)
 
 

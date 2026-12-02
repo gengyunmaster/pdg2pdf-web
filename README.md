@@ -9,10 +9,12 @@ Linux Docker container; users only need a browser.
 
 - **Drag & drop upload** of zip/rar/7z/uvz archives; nested folders and
   password-protected archives (tried against a bundled word list) are handled.
+  Member paths, file counts and expanded sizes are validated before extraction.
 - **Self-developed conversion engine by default** (`engine/`, pure Python
   standard library): PDG payload sniffing, reading-order sorting, JPEG
-  pass-through, PNG decoding (8-bit gray/RGB, packed 1-bit, palette),
-  CCITT G4 bitonal encoding, uniform page width, PDF bookmarks, BookInfo
+  pass-through (including grayscale JPEG), PNG decoding (gray/RGB/palette,
+  including low-bit-depth images), CCITT G4 bitonal encoding, uniform page
+  width, nested PDF bookmarks, BookInfo
   appendix page, CJK text rendering.
 - **Automatic fallback** to a Wine wrapper around the original freeware
   `Pdg2Pic` for the encrypted V2 container family that the engine does not
@@ -33,10 +35,10 @@ Browser ──upload archive──▶ FastAPI ──job queue──▶ Worker �
 
 Backends (`PDG2PDF_CONVERTER` selects, default `auto`):
 
-- `auto` — run the native engine; if any page is an encrypted V2 container,
-  fall back to the Wine wrapper for that book.
-- `native` — the self-developed engine only. Encrypted-V2 books fail with a
-  clear error.
+- `auto` — run the native engine; if any page uses an unsupported payload or
+  image encoding, fall back to the Wine wrapper for that book.
+- `native` — the self-developed engine only. Unsupported books fail with a
+  clear error instead of invoking Wine.
 - `wine_pdg2pic` — the wrapper only (see "Wine wrapper backend" below).
 - `echo` — self-test backend that emits a tiny blank PDF (no Wine, no
   engine; useful for development).
@@ -142,6 +144,8 @@ Environment variables (set them in `docker-compose.yml` or via `-e`):
 | `PDG2PDF_PASSWORD_LIST` | bundled `wordlists/archive-passwords.txt` | One archive password per line, tried in order for encrypted archives. |
 | `PDG2PDF_DATA_DIR` | `./data` (volume) | Uploads, job state, results. |
 | `PDG2PDF_MAX_UPLOAD_MB` | `2048` | Upload size limit. |
+| `PDG2PDF_MAX_EXTRACTED_MB` | `8192` | Maximum total expanded size of archive files. |
+| `PDG2PDF_MAX_ARCHIVE_FILES` | `20000` | Maximum number of files in one archive. |
 | `PDG2PDF_CONVERT_TIMEOUT` | `1800` | Per-book conversion timeout (seconds). |
 | `PDG2PDF_RETENTION_HOURS` | `24` | Uploaded archives, result PDFs and job records older than this are deleted automatically (`0` = keep forever). |
 
@@ -152,8 +156,8 @@ Uploaded archives, converted PDFs and job metadata live in the data volume
 runs every 30 minutes and deletes a job's upload, result PDF and record once
 it finished more than `PDG2PDF_RETENTION_HOURS` ago (default **24 hours**;
 set `0` to keep everything). In-flight jobs are never touched, and leftover
-orphan files are swept too. Temporary working directories are removed after
-each job regardless.
+orphan files and expired working directories left by a crash are swept too.
+Temporary working directories are removed after each job regardless.
 
 ## The bundled word list
 
@@ -181,9 +185,12 @@ from our own format analysis (`docs/FORMAT.md`):
   signal; the `auto` backend then re-runs the whole book through the Wine
   wrapper, so every book still converts.
 
-On our 28-book calibration corpus (kept private; not part of this
-repository) the engine matches the reference outputs page-for-page, with
-byte-identical image streams on the JPEG books.
+Our 28-book calibration corpus is kept private. The differential harness
+checks page order, page boxes (with a 1 pt rounding tolerance), and every
+image stream in order. JPEG streams are normally byte-identical after APP14
+normalization. Intentional differences are reported rather than hidden: when
+the reference emits inverted or blank pages from valid source images, the
+native engine preserves the source pixels instead of reproducing that bug.
 
 ## Wine wrapper backend (BYOB)
 
@@ -206,7 +213,8 @@ pip install -r requirements.txt
 PDG2PDF_CONVERTER=echo uvicorn app.main:app --reload
 ```
 
-Tests (stdlib only):
+Tests (Python standard library only; Poppler integration tests run when
+`pdfimages`/`pdftotext` are installed and are skipped otherwise):
 
 ```bash
 python3 -m unittest discover -s tests
@@ -244,10 +252,18 @@ The `driver/` directory also contains the recon tools (`windowdump`,
   engine raises `UnsupportedPayload` and the `auto` backend falls back.
 - OCR quality depends on Tesseract (`chi_sim`); weak on old prints and
   handwriting. The OCR layer is applied on the native-engine path only.
-- Page width follows each image's own density metadata when the PDG header
-  carries none; some books may come out scaled differently from the
-  reference tool (a constant factor; see `docs/FORMAT.md` §6).
+- Page width follows valid image density metadata, with a 300 DPI fallback
+  when density is missing or invalid. Unrecovered proprietary header fields
+  may still affect scaling on uncommon variants (see `docs/FORMAT.md` §6).
 - One job runs at a time by design; scale by running more containers.
+
+## Deployment security
+
+The application has no built-in authentication or per-user job isolation.
+Anyone who can reach the web port can list jobs and download their PDFs. For
+an Internet-facing or shared deployment, put it behind an authenticated
+reverse proxy and apply appropriate request-size and rate limits there. Keep
+the container port private on trusted-only installations.
 
 ## Legal notes
 

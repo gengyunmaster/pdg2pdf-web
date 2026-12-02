@@ -20,6 +20,7 @@ class ImageStream:
     height: int | None
     filter: str
     colorspace: str | None
+    bits: int | None
     params: dict
     raw: bytes
 
@@ -65,12 +66,18 @@ def extract_images(pdf: bytes) -> list[ImageStream]:
             data_start += 2
         elif pdf[data_start:data_start + 1] in (b"\n", b"\r"):
             data_start += 1
-        end = pdf.find(b"endstream", data_start)
-        if end < 0:
-            break
-        raw = pdf[data_start:end]
-        while raw.endswith((b"\r", b"\n")):
-            raw = raw[:-1]
+        length_match = re.search(rb"/Length\s+(\d+)", d)
+        if length_match:
+            length = int(length_match.group(1))
+            end = data_start + length
+            if end > len(pdf):
+                break
+            raw = pdf[data_start:end]
+        else:
+            end = pdf.find(b"endstream", data_start)
+            if end < 0:
+                break
+            raw = pdf[data_start:end].rstrip(b"\r\n")
 
         def num(key):
             mm = re.search(rb"/" + key + rb"\s+(-?\d+)", d)
@@ -86,7 +93,7 @@ def extract_images(pdf: bytes) -> list[ImageStream]:
             index=len(out), width=num(b"Width"), height=num(b"Height"),
             filter=f.group(1).decode() if f else "?",
             colorspace=cs.group(1).decode() if cs else None,
-            params=params, raw=raw,
+            bits=num(b"BitsPerComponent"), params=params, raw=raw,
         ))
         endobj = pdf.find(b"endobj", end)
         if endobj < 0:

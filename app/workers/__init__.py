@@ -1,24 +1,26 @@
-"""Worker backends.
+"""Worker backends: native, Wine wrapper, automatic fallback and echo."""
+import logging
 
-- echo: self-test backend (no dependencies)
-- wine_pdg2pic: Phase A wrapper around the original freeware under Wine
-- native: Phase B self-developed engine
-"""
+from ..workers_support import FallbackToWine
 from .base import Converter
 from .echo import EchoConverter
 from .native_engine import NativeEngineConverter
 from .wine_pdg2pic import WinePdg2PicConverter
+
+logger = logging.getLogger(__name__)
+
 
 class AutoConverter:
     """Native engine first; books it cannot handle go to the Wine wrapper."""
     name = "auto"
 
     async def convert(self, extracted, out_dir, ocr: bool = False):
-        from ..workers_support import FallbackToWine  # noqa: PLC0415
         try:
             return await NativeEngineConverter().convert(
                 extracted, out_dir, ocr=ocr)
-        except FallbackToWine:
+        except FallbackToWine as exc:
+            logger.info("Using Wine fallback for %s: %s",
+                        extracted.source.name, exc)
             return await WinePdg2PicConverter().convert(
                 extracted, out_dir, ocr=ocr)
 

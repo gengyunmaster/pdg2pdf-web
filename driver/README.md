@@ -1,40 +1,44 @@
 # Driver: pdgdrive.exe
 
-`pdgdrive.exe` is a tiny Win32 program that drives `Pdg2Pic.exe` by messages.
+`pdgdrive.exe` is a small Win32 program that drives `Pdg2Pic.exe` by messages.
 It runs under the **same Wine prefix** as Pdg2Pic, so plain Win32 APIs work
-against the real windows — Wine implements them faithfully, which is why
-message-level automation is preferred over any coordinate-based tool.
+against the real windows. Message-level automation is deliberately used
+instead of coordinate-based mouse input.
 
-## Planned message flow (implemented and verified in Phase A)
+## Implemented message flow
 
-1. **Locate**: `FindWindow(NULL, L"Pdg2Pic")` — fall back to enumerating
-   top-level windows and matching the title prefix.
-2. **Configure**: conversion settings are written to `Pdg2Pic.ini` before
-   launch (exact key layout is confirmed empirically by diffing an ini file
-   the application itself generates).
-3. **Input**: set the source-folder edit control (`FindWindowEx` +
-   `WM_SETTEXT`), or post a synthetic `WM_DROPFILES`: allocate a
-   `DROPFILES` structure (+ path list) with `GlobalAlloc(GMEM_SHARE)` and
-   `PostMessage(hwnd, WM_DROPFILES, hGlobal, 0)`. Drag-and-drop is the most
-   stable input path because it is a documented feature of the app.
-4. **Start**: `BM_CLICK`/`BM_SETSTATE` on the start-conversion button, or
-   `PostMessage(WM_COMMAND, idOfButton)` once the control ID is confirmed.
-5. **Wait**: poll for the output PDF and/or the `Pdg2Pic_log.txt` marker;
-   enforce a timeout; kill the Wine process tree on hang (MODI is not used
-   in this pipeline, but defensive cleanup stays).
-6. **Report**: exit code 0 + path on success; non-zero + stderr message.
+1. **Configure**: write the confirmed `Pdg2Pic.ini` switches before launch;
+   paths are passed through the UI rather than the INI parser.
+2. **Locate**: find the real `Pdg2Pic` top-level window and its controls by
+   class, title and verified control ID.
+3. **Input**: open the application's source-folder picker with control 1000
+   and walk its folder tree using cross-process `TVM_*` messages. The worker
+   stages each book as a real directory on the Wine desktop because symlinks
+   and injected edit-control paths are not reliable in this picker.
+4. **Start**: click the start-conversion button with `BM_CLICK` and dismiss
+   the modal statistics dialog.
+5. **Wait**: watch the known output locations, wait for the PDF size to become
+   stable, enforce a timeout, and close the application on every exit path.
+6. **Report**: copy the PDF into the per-job staging directory and print
+   `COLLECT=result.pdf`, or print `PDF=<path>` if that copy is unavailable.
+
+The recon utilities `windowdump.exe` and `clickdump.exe` enumerate windows and
+controls. They are development tools, not part of the conversion API.
 
 ## Build (cross-compile, no Windows machine needed)
 
+From the repository root:
+
 ```bash
-sudo apt install gcc-mingw-w64-i686
-make            # or: i686-w64-mingw32-gcc -O2 -mwindows pdgdrive.c -o pdgdrive.exe
+make -C driver
 ```
 
-The Dockerfile builds it automatically at image build time.
+This requires `gcc-mingw-w64-i686`. The Dockerfile builds all three tools
+automatically at image build time.
 
 ## Verifying the dialog layout
 
-Tools: `wine` + `xwininfo -root -tree` under Xvfb to list window/class names,
-or a one-off `EnumWindows` dump build of this driver. Control IDs are read
-with `GetDlgCtrlID` from a debug build, never guessed.
+Run the application under Wine/Xvfb, then use `windowdump.exe` to enumerate
+top-level windows and child controls. Control IDs are read with
+`GetDlgCtrlID` from live dialogs, never inferred from screen coordinates.
+`scripts/recon.sh` provides a containerized starting point.

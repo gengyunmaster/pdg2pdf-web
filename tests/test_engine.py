@@ -41,14 +41,12 @@ class SniffTest(unittest.TestCase):
 class SortTest(unittest.TestCase):
     def test_reading_order(self):
         names = ["000003.pdg", "cov001.pdg", "!00001.pdg", "000001.pdg",
-                 "fow001.pdg", "000002.pdg", "bac001.pdg"]
+                 "fow001.pdg", "leg001.pdg", "000002.pdg", "bac001.pdg"]
         ordered = sorted(names, key=sort_key)
-        self.assertEqual(ordered[0], "cov001.pdg")
-        self.assertEqual(ordered[1], "fow001.pdg")
-        self.assertEqual(ordered[2], "!00001.pdg")
-        self.assertEqual(ordered[-1], "bac001.pdg")
-        self.assertEqual(ordered[3:6],
-                         ["000001.pdg", "000002.pdg", "000003.pdg"])
+        self.assertEqual(ordered, [
+            "cov001.pdg", "leg001.pdg", "fow001.pdg", "!00001.pdg",
+            "000001.pdg", "000002.pdg", "000003.pdg", "bac001.pdg",
+        ])
 
 
 class PngDecodeTest(unittest.TestCase):

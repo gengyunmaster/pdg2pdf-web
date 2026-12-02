@@ -7,7 +7,10 @@ single-instance by design); scale by running more containers.
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 import shutil
+import time
 import traceback
 from pathlib import Path
 
@@ -19,21 +22,25 @@ from .config import (
 from .jobs import Job, load, save
 from .workers import get_converter
 
+logger = logging.getLogger(__name__)
+
 
 def recover_pending(job_dir: Path = JOB_DIR) -> list[str]:
-    """Jobs left queued/running by a previous shutdown (container restart,
-    crash) are reset to queued and returned for re-enqueueing."""
-    ids: list[str] = []
-    for jf in sorted(job_dir.glob("*.json")):
+    """Reset interrupted jobs and return them in their original FIFO order."""
+    pending: list[Job] = []
+    for jf in job_dir.glob("*.json"):
         try:
             job = load(job_dir, jf.stem)
-        except Exception:
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Ignoring unreadable job record %s: %s", jf, exc)
             continue
         if job.status in ("queued", "running"):
             job.status = "queued"
+            job.finished = None
             save(job_dir, job)
-            ids.append(job.id)
-    return ids
+            pending.append(job)
+    pending.sort(key=lambda job: job.created)
+    return [job.id for job in pending]
 
 
 class JobRunner:
@@ -43,16 +50,27 @@ class JobRunner:
         self._task: asyncio.Task | None = None
 
     async def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
         ensure_dirs()
         for job_id in recover_pending():
             self._queue.put_nowait(job_id)
         self._task = asyncio.create_task(self._loop(), name="job-runner")
+
+    async def stop(self) -> None:
+        if self._task is None:
+            return
+        self._task.cancel()
+        await asyncio.gather(self._task, return_exceptions=True)
+        self._task = None
 
     async def _loop(self) -> None:
         while True:
             job_id = await self._queue.get()
             try:
                 await self._run(job_id)
+            except Exception:
+                logger.exception("Job runner failed unexpectedly: %s", job_id)
             finally:
                 self._queue.task_done()
 
@@ -60,20 +78,29 @@ class JobRunner:
         self._queue.put_nowait(job_id)
 
     async def _run(self, job_id: str) -> None:
-        job = load(JOB_DIR, job_id)
+        try:
+            job = load(JOB_DIR, job_id)
+        except (OSError, ValueError, TypeError) as exc:
+            logger.error("Skipping unreadable job %s: %s", job_id, exc)
+            return
         job.status = "running"
+        job.error = None
+        job.finished = None
         save(JOB_DIR, job)
         work = WORK_DIR / job_id
         try:
             src = UPLOAD_DIR / job.meta.get("stored", job.filename)
             passwords = load_passwords(PASSWORD_LIST_FILE)
-            extracted = extract_any(src, work / "book", passwords)
+            extracted = await asyncio.to_thread(
+                extract_any, src, work / "book", passwords
+            )
             ocr = bool(job.meta.get("ocr")) or None
             pdf = await get_converter(self.backend).convert(
                 extracted, work / "out", ocr=ocr
             )
             result = RESULT_DIR / f"{job.id}.pdf"
-            shutil.copyfile(pdf, result)
+            RESULT_DIR.mkdir(parents=True, exist_ok=True)
+            os.replace(pdf, result)
             job.status = "done"
             job.result = result.name
             job.meta = {
@@ -85,12 +112,11 @@ class JobRunner:
             }
         except Exception as exc:  # noqa: BLE001 - report any failure to the UI
             job.status = "error"
+            job.result = None
             job.error = "".join(
                 traceback.format_exception_only(type(exc), exc)
             ).strip()[:2000]
         finally:
-            import time
-
             job.finished = time.time()
             save(JOB_DIR, job)
             shutil.rmtree(work, ignore_errors=True)

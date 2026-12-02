@@ -32,7 +32,7 @@ def sniff_file(path: Path, peek: int = 16) -> str | None:
         return sniff(f.read(peek))
 
 
-_PREFIX_ORDER = {"cov": 0, "bok": 1, "fow": 2, "!": 3, "leg": 4,
+_PREFIX_ORDER = {"cov": 0, "bok": 1, "leg": 2, "fow": 3, "!": 4,
                  "app": 6, "bac": 7}
 _NUM_RE = re.compile(r"^(\d+)")
 
@@ -56,7 +56,9 @@ def is_page_file(path: Path) -> bool:
 
 def list_pages(root: Path) -> list[Path]:
     pages = [p for p in root.rglob("*") if is_page_file(p)]
-    pages.sort(key=lambda p: sort_key(p.name))
+    pages.sort(key=lambda p: (
+        sort_key(p.name), str(p.relative_to(root)).lower()
+    ))
     # the reference tool moves cov002 to the end as the back cover when
     # the book has cov001+cov002, no cov003 and no bacXXX page
     stems = {p.stem.lower() for p in pages}
