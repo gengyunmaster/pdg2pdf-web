@@ -61,11 +61,6 @@ async def create_job(
             400, f"backend must be one of: {', '.join(USER_BACKENDS)}"
         )
     selected_backend = backend or CONVERTER_BACKEND
-    if selected_backend == "wine_pdg2pic" and ocr == "1":
-        await file.close()
-        raise HTTPException(
-            400, "OCR is not available with the Wine-only backend"
-        )
     name = _SAFE_NAME.sub("_", Path(file.filename or "upload.bin").name)
     name = name.strip(".") or "upload.bin"
     job = Job.new(name)

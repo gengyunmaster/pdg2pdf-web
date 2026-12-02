@@ -1,6 +1,6 @@
 #!/bin/sh
 # End-to-end smoke test of the full stack inside the container.
-# Requires: image pdg2pdf-web:dev, Pdg2Pic mounted at /opt/orig/Pdg2Pic.exe,
+# Requires: image pdg2pdf-web:latest, Pdg2Pic at /opt/orig/Pdg2Pic.exe,
 # sample archive at $BOOK_ZIP.
 set -e
 BOOK_ZIP="${BOOK_ZIP:-/opt/orig/fakebook.zip}"

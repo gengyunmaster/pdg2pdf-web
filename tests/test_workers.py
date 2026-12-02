@@ -13,7 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.archives import Extraction  # noqa: E402
 from app.workers.native_engine import NativeEngineConverter  # noqa: E402
-from app.workers_support import book_root_or_raise  # noqa: E402
+from app.workers_support import (  # noqa: E402
+    FallbackToWine, book_root_or_raise,
+)
 from engine.pdgspec import list_pages  # noqa: E402
 
 
@@ -42,6 +44,13 @@ class BookRootTest(unittest.TestCase):
 
 
 class NativeWorkerTest(unittest.TestCase):
+    def test_no_native_pages_emits_fallback_signal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            extracted = Extraction(root / "book.zip", "zip", root, None, 0)
+            with self.assertRaises(FallbackToWine):
+                asyncio.run(NativeEngineConverter().convert(extracted, root / "out"))
+
     def test_cpu_work_is_offloaded_from_event_loop(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -29,6 +29,17 @@ class TextPage:
 
 
 @dataclass
+class ContentPage:
+    """A page with an existing PDF content stream, used for OCR overlays."""
+    width_pt: float
+    height_pt: float
+    content: bytes
+
+
+PdfPage = Page | TextPage | ContentPage
+
+
+@dataclass
 class OutlineEntry:
     """A bookmark; children make it nested."""
     title: str
@@ -53,8 +64,8 @@ def _text_stream(page: TextPage) -> bytes:
     return b"\n".join(parts)
 
 
-def _page_height(page: Page | TextPage) -> float:
-    if isinstance(page, TextPage):
+def _page_height(page: PdfPage) -> float:
+    if isinstance(page, (TextPage, ContentPage)):
         return page.height_pt
     return page.height_px * 72.0 / page.dpi
 
@@ -160,7 +171,7 @@ def _write_outlines(
     writer: _PdfWriter,
     nodes: list[_OutlineNode],
     parent_id: int,
-    pages: list[Page | TextPage],
+    pages: list[PdfPage],
     page_ids: list[int],
 ) -> None:
     for index, node in enumerate(nodes):
@@ -190,20 +201,22 @@ def _write_outlines(
 
 def write_pdf_to(
     output: BinaryIO,
-    pages: list[Page | TextPage],
+    pages: list[PdfPage],
     outlines: list[OutlineEntry] | None = None,
 ) -> None:
     writer = _PdfWriter(output)
     catalog_id = writer.reserve()
     pages_id = writer.reserve()
-    needs_cjk = any(isinstance(page, TextPage) or page.extra_content
-                    for page in pages)
+    needs_cjk = any(
+        isinstance(page, (TextPage, ContentPage)) or page.extra_content
+        for page in pages
+    )
     cjk_font_id = _add_cjk_font(writer) if needs_cjk else None
 
     page_ids = []
     for page in pages:
-        if isinstance(page, TextPage):
-            content = _text_stream(page)
+        if isinstance(page, (TextPage, ContentPage)):
+            content = _text_stream(page) if isinstance(page, TextPage) else page.content
             content_id = writer.add(
                 f"<< /Length {len(content)} >>\nstream\n".encode("ascii")
                 + content + b"\nendstream"
@@ -273,7 +286,7 @@ def write_pdf_to(
 
 
 def write_pdf(
-    pages: list[Page | TextPage],
+    pages: list[PdfPage],
     outlines: list[OutlineEntry] | None = None,
 ) -> bytes:
     output = io.BytesIO()
@@ -283,7 +296,7 @@ def write_pdf(
 
 def write_pdf_file(
     path: Path,
-    pages: list[Page | TextPage],
+    pages: list[PdfPage],
     outlines: list[OutlineEntry] | None = None,
 ) -> None:
     with path.open("wb") as output:

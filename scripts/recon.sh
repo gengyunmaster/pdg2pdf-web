@@ -1,7 +1,7 @@
 #!/bin/sh
 # Reconnaissance runbook: inspect the Pdg2Pic main dialog under Wine/Xvfb.
 #
-# Usage (image built as pdg2pdf-web:dev, Pdg2Pic mounted at /srv/vendor):
+# Usage (image built as pdg2pdf-web:latest, Pdg2Pic mounted at /srv/vendor):
 #   sh scripts/recon.sh
 #
 # Steps:
