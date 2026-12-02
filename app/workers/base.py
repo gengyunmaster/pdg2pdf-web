@@ -1,8 +1,8 @@
 """Converter backends (worker interface).
 
 A converter turns an extracted PDG book directory into a single PDF file.
-Phase A: WinePdg2PicConverter drives the original freeware under Wine.
-Phase B: a self-developed engine will implement the same interface.
+WinePdg2PicConverter drives the original freeware under Wine; the native
+engine implements the same interface without the original program.
 """
 from __future__ import annotations
 

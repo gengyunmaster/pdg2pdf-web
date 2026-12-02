@@ -39,18 +39,23 @@ transcoded.
 Text-type PDG files are encrypted ZIP archives whose members are PDF page
 fragments; naming encodes page ranges (see §4).
 
+For native 1-bit output, the PDF CCITT decode parameters explicitly set
+`BlackIs1=true`, matching the encoder's packed input convention (0 = black,
+1 = white). Omitting this flag inverts the rendered page in Poppler.
+
 ## 3. Page geometry and DPI
 
 Page width/height are properties of the payload image itself (SOF marker
 for JPEG, IHDR for PNG/TIFF/JP2). DPI may come from:
 
-- JPEG: APP0 JFIF density units or APP1/EXIF resolution
+- JPEG: APP0 JFIF density units (EXIF density is not currently read)
 - PNG: `pHYs` chunk (pixels per meter)
 - container header (authoritative when present; exact offset TBD by
   corpus analysis — see §6)
 
-When no DPI is known, 150 dpi is the conventional default for scanned
-books of this origin.
+When no valid DPI is known, 300 dpi matches the reference behavior on the
+calibration books. Invalid values such as a 157 pixels/metre PNG density
+(about 4 dpi) are treated as missing; valid image density is preserved.
 
 ## 4. Naming convention and reading order
 
@@ -64,7 +69,7 @@ Page order is derived from file names:
 - `NNNNNN` — body pages, numbered by printed page number
 - `appNNN` / `bacNNN` — appendix / back cover
 
-Sort order: cover → bok → fow → `!` → leg → numeric body → appendix → bac,
+Sort order: cover → bok → leg → fow → `!` → numeric body → appendix → bac,
 then by number. The reference tool additionally offers "cov002 to the end".
 
 ## 5. Book metadata
@@ -78,12 +83,11 @@ then by number. The reference tool additionally offers "cov002 to the end".
 ## 6. Open questions for corpus analysis
 
 Observed on the calibration corpus: the reference tool renders every page
-of a book at one uniform width, sized as ``page_px * 72 / header_dpi``
-(yielding ~477 pt for 1984 px-wide pages, i.e. a 300 dpi convention on
-those samples). Our engine currently trusts the image's own density hint,
-which can disagree with the container header by a constant factor — the
-header field is authoritative and its byte offset is the key recovery
-target below.
+of a book at one uniform width, sized as ``page_px * 72 / header_dpi``.
+The engine uses valid image density and falls back to 300 dpi when density
+is absent or nonsensical, which reproduces the known JPEG and PNG cases.
+Proprietary container density fields remain a recovery target for uncommon
+variants that carry no usable image density.
 
 The exact byte layout of the proprietary header (per V1/V2 variant) is not
 yet fully pinned down. It will be recovered by:
@@ -126,11 +130,12 @@ bookcontents.dat): the reference emits a flat outline — section firsts
 (封面/书名页/版权/前言/目录) in the order cov,bok,leg,fow,! — one entry
 per body page titled by printed page number, and 封底 (bac page, or the
 last page when bac is absent; cov002 then acts as the back cover and is
-moved to the end). BookInfo.dat is appended as a GBK text page set in
-STSong-Light (GBK-EUC-H, Tm-per-line, first baseline height-79.2, 14 pt
-leading).
+moved to the end). BookInfo.dat is appended as a text page set in
+STSong-Light (UniGB-UCS2-H with UTF-16BE character codes, Tm-per-line,
+first baseline height-79.2, 14 pt leading).
 
-## 7. Out of scope
+## 7. Scope notes
 
 - Encrypted/DRM-protected PDG (unsupported by the reference tool as well).
-- OCR text layers (double-layer PDF) — planned later via Tesseract.
+- OCR is a separate processing step implemented with Tesseract; it is not
+  part of the PDG container format.

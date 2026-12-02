@@ -21,7 +21,8 @@ class CleanupTest(unittest.TestCase):
         self.job_dir = d / "jobs"
         self.up_dir = d / "uploads"
         self.res_dir = d / "results"
-        for p in (self.job_dir, self.up_dir, self.res_dir):
+        self.work_dir = d / "work"
+        for p in (self.job_dir, self.up_dir, self.res_dir, self.work_dir):
             p.mkdir()
 
     def tearDown(self):
@@ -42,7 +43,7 @@ class CleanupTest(unittest.TestCase):
     def run_clean(self, ttl=24.0):
         return cleanup_once(now=NOW, job_dir=self.job_dir,
                             upload_dir=self.up_dir, result_dir=self.res_dir,
-                            ttl_hours=ttl)
+                            work_dir=self.work_dir, ttl_hours=ttl)
 
     def test_old_done_job_removed_everywhere(self):
         self._job("j1", "done", NOW - 100 * 3600)
@@ -74,6 +75,20 @@ class CleanupTest(unittest.TestCase):
         self._job("j4", "done", NOW - 100 * 3600)
         self._mk(self.up_dir / "j4_book.zip", 100)
         self.assertEqual(self.run_clean(ttl=0), 0)
+
+    def test_stale_work_removed_but_running_work_protected(self):
+        self._job("active", "running", NOW - 100 * 3600)
+        active = self.work_dir / "active"
+        stale = self.work_dir / "stale"
+        active.mkdir(); stale.mkdir()
+        (active / "page").write_bytes(b"x")
+        (stale / "page").write_bytes(b"x")
+        import os
+        for path in (active, stale):
+            os.utime(path, (NOW - 100 * 3600,) * 2)
+        self.assertEqual(self.run_clean(), 1)
+        self.assertTrue(active.exists())
+        self.assertFalse(stale.exists())
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Archive sniffing and extraction (zip / rar / 7z / uvz).
+"""Archive sniffing and bounded extraction (zip / rar / 7z / uvz).
 
 Formats are detected by magic bytes, never by file extension: ".uvz" files
 are simply zip or rar archives under the hood. Encrypted archives are opened
@@ -10,11 +10,13 @@ import shutil
 import subprocess
 import zipfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+
+from .config import MAX_ARCHIVE_FILES, MAX_EXTRACTED_BYTES
 
 MAGICS: list[tuple[bytes, str]] = [
     (b"PK\x03\x04", "zip"),
-    (b"PK\x05\x06", "zip"),          # empty archive
+    (b"PK\x05\x06", "zip"),
     (b"Rar!\x1a\x07\x00", "rar"),
     (b"Rar!\x1a\x07\x01\x00", "rar"),
     (b"7z\xbc\xaf\x27\x1c", "7z"),
@@ -27,8 +29,20 @@ class Extraction:
     source: Path
     fmt: str
     extract_dir: Path
-    password: str | None     # password that worked, or None if not needed
+    password: str | None
     file_count: int
+
+
+class UnsafeArchive(ValueError):
+    pass
+
+
+class ArchiveTooLarge(ValueError):
+    pass
+
+
+class _EncryptedZip(Exception):
+    pass
 
 
 def sniff_format(path: Path) -> str | None:
@@ -45,55 +59,174 @@ def load_passwords(path: Path | None) -> list[str]:
     if not path or not path.exists():
         return []
     out: list[str] = []
+    seen: set[str] = set()
     for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
-        s = line.strip()
-        if s and not s.startswith("#"):
-            out.append(s)
+        password = line.strip()
+        if password and not password.startswith("#") and password not in seen:
+            out.append(password)
+            seen.add(password)
     return out
 
 
-def _extract_with_7z(archive: Path, dest: Path, passwords: list[str]) -> str | None:
-    """Try 7z with no password, then each password. Returns the working one."""
-    attempts: list[str | None] = [None, *passwords]
-    for pw in attempts:
-        dest.mkdir(parents=True, exist_ok=True)
-        cmd = ["7z", "x", "-y", f"-o{dest}", str(archive), f"-p{pw or ''}"]
-        proc = subprocess.run(
-            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL, timeout=1800,
+def _validate_member(name: str) -> None:
+    normalized = name.replace("\\", "/")
+    path = PurePosixPath(normalized)
+    if (not name or "\x00" in name or "\n" in name or "\r" in name
+            or path.is_absolute() or PureWindowsPath(name).drive
+            or any(part in (".", "..") for part in path.parts)):
+        raise UnsafeArchive(f"unsafe archive member path: {name!r}")
+
+
+def _check_limits(sizes: list[int], max_bytes: int, max_files: int) -> None:
+    if len(sizes) > max_files:
+        raise ArchiveTooLarge(
+            f"archive contains too many files ({len(sizes)} > {max_files})"
         )
-        if proc.returncode == 0 and any(dest.iterdir()):
-            return pw
-        shutil.rmtree(dest, ignore_errors=True)
-    raise ValueError("archive is encrypted and no password from the list worked")
+    total = sum(sizes)
+    if total > max_bytes:
+        raise ArchiveTooLarge(
+            f"archive expands beyond the configured limit ({total} bytes)"
+        )
 
 
-def _extract_zip_stdlib(archive: Path, dest: Path) -> str | None:
-    """Fast path for plain zip archives. Returns None (no password used)."""
+def _list_7z(archive: Path, password: str | None) -> list[tuple[str, int]] | None:
+    cmd = [
+        "7z", "l", "-slt", "-ba", "-sccUTF-8", f"-p{password or ''}",
+        "--", str(archive),
+    ]
     try:
-        with zipfile.ZipFile(archive) as zf:
-            if any(i.flag_bits & 0x1 for i in zf.infolist()):
-                raise ValueError("encrypted entries")  # fall back to 7z loop
-            zf.extractall(dest)
+        proc = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
         return None
-    except (zipfile.BadZipFile, ValueError):
-        raise
+    if proc.returncode != 0:
+        return None
+    entries: list[tuple[str, int]] = []
+    name: str | None = None
+    size = 0
+    is_dir = False
+
+    def finish() -> None:
+        nonlocal name, size, is_dir
+        if name is not None:
+            _validate_member(name)
+            if not is_dir:
+                entries.append((name, size))
+        name, size, is_dir = None, 0, False
+
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        if not line.strip():
+            finish()
+        elif line.startswith("Path = "):
+            finish()
+            name = line[7:]
+        elif line.startswith("Size = "):
+            try:
+                size = int(line[7:])
+            except ValueError:
+                size = 0
+        elif line.startswith("Folder = "):
+            is_dir = line[9:].strip() == "+"
+    finish()
+    return entries
 
 
-def extract_any(archive: Path, dest: Path, passwords: list[str]) -> Extraction:
+def _extract_with_7z(
+    archive: Path,
+    dest: Path,
+    passwords: list[str],
+    max_bytes: int,
+    max_files: int,
+) -> str | None:
+    """Try 7z with no password, then each password. Returns the working one."""
+    for password in [None, *passwords]:
+        entries = _list_7z(archive, password)
+        if entries is None:
+            continue
+        _check_limits([size for _name, size in entries], max_bytes, max_files)
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            "7z", "x", "-y", "-snl-", f"-o{dest}", f"-p{password or ''}",
+            "--", str(archive),
+        ]
+        try:
+            proc = subprocess.run(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL, timeout=1800,
+            )
+        except subprocess.TimeoutExpired as exc:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise ValueError("archive extraction timed out") from exc
+        if proc.returncode == 0:
+            if any(p.is_file() for p in dest.rglob("*")):
+                return password
+            shutil.rmtree(dest, ignore_errors=True)
+            raise ValueError("archive contains no files")
+        shutil.rmtree(dest, ignore_errors=True)
+    raise ValueError(
+        "archive could not be extracted; it may be corrupt or no listed password worked"
+    )
+
+
+def _extract_zip_stdlib(
+    archive: Path,
+    dest: Path,
+    max_bytes: int,
+    max_files: int,
+) -> None:
+    """Extract an unencrypted ZIP without trusting its member paths."""
+    with zipfile.ZipFile(archive) as zf:
+        infos = zf.infolist()
+        if any(info.flag_bits & 0x1 for info in infos):
+            raise _EncryptedZip
+        files = [info for info in infos if not info.is_dir()]
+        for info in infos:
+            _validate_member(info.filename)
+        _check_limits([info.file_size for info in files], max_bytes, max_files)
+        dest.mkdir(parents=True, exist_ok=True)
+        try:
+            for info in infos:
+                relative = PurePosixPath(info.filename.replace("\\", "/"))
+                target = dest.joinpath(*relative.parts)
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info) as source, target.open("wb") as output:
+                    shutil.copyfileobj(source, output, length=1 << 20)
+        except Exception:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise
+
+
+def _file_count(root: Path) -> int:
+    return sum(1 for path in root.rglob("*") if path.is_file())
+
+
+def extract_any(
+    archive: Path,
+    dest: Path,
+    passwords: list[str],
+    max_bytes: int = MAX_EXTRACTED_BYTES,
+    max_files: int = MAX_ARCHIVE_FILES,
+) -> Extraction:
     fmt = sniff_format(archive)
     if fmt is None:
         raise ValueError(f"unrecognized archive format: {archive.name}")
     if fmt == "zip":
         try:
-            used = _extract_zip_stdlib(archive, dest)
-            count = sum(1 for _ in dest.rglob("*") if _.is_file())
-            return Extraction(archive, fmt, dest, used, count)
-        except ValueError:
-            pass  # encrypted zip -> 7z password loop
-    used = _extract_with_7z(archive, dest, passwords)
-    count = sum(1 for _ in dest.rglob("*") if _.is_file())
-    return Extraction(archive, fmt, dest, used, count)
+            _extract_zip_stdlib(archive, dest, max_bytes, max_files)
+            count = _file_count(dest)
+            if not count:
+                raise ValueError("archive contains no files")
+            return Extraction(archive, fmt, dest, None, count)
+        except (_EncryptedZip, NotImplementedError):
+            pass  # encryption or a compression method unsupported by zipfile
+    used = _extract_with_7z(archive, dest, passwords, max_bytes, max_files)
+    return Extraction(archive, fmt, dest, used, _file_count(dest))
 
 
 def find_pdg_files(root: Path) -> list[Path]:

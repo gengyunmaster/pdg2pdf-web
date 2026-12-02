@@ -1,8 +1,8 @@
-"""Self-developed PDG conversion engine (Phase B).
+"""Self-developed PDG conversion engine.
 
-Milestone 1: payload sniffing, reading-order sorting, and a pure-Python
-image-only PDF writer supporting JPEG (pass-through DCT) and PNG (decode +
-Flate). See docs/FORMAT.md for the format specification.
+Supports JPEG pass-through, PNG decoding, CCITT G4 bitonal encoding, PDF
+outlines and text pages, plus an optional Tesseract hidden-text layer.
+See docs/FORMAT.md for the recovered format notes.
 """
 
 __version__ = "0.1.0"

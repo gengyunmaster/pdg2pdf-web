@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "pdg2pdf-web"
 version = "0.1.0"
 description = "Convert PDG e-books to PDF via a self-hosted web service"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.29",
@@ -17,4 +17,7 @@ dependencies = [
 text = "Apache-2.0"
 
 [tool.setuptools.packages.find]
-include = ["app*"]
+include = ["app*", "engine*"]
+
+[tool.setuptools.package-data]
+app = ["static/*.html"]

@@ -220,8 +220,8 @@
   <div id="rows"></div>
 
   <footer>
-    Results are kept for <span class="mono">24 h</span> · auto-fallback to the
-    reference wrapper for encrypted books · <span class="mono">pdg2pdf-web</span>
+    Automatic retention cleanup · auto-fallback to the reference wrapper
+    for encrypted books · <span class="mono">pdg2pdf-web</span>
   </footer>
 </div>
 
@@ -231,64 +231,96 @@ const drop = document.getElementById('drop');
 let pending = null;
 
 drop.onclick = () => document.getElementById('file').click();
-drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') drop.click(); };
+drop.onkeydown = e => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); drop.click(); }
+};
 drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
 drop.ondragleave = () => drop.classList.remove('over');
+function showPicked(file) {
+  pending = file || null;
+  if (!pending) return;
+  const picked = document.createElement('span');
+  picked.className = 'picked';
+  picked.textContent = `${pending.name} · ${(pending.size/1048576).toFixed(1)} MB`;
+  drop.querySelector('.sub').replaceChildren(picked);
+}
 drop.ondrop = e => {
   e.preventDefault(); drop.classList.remove('over');
-  pending = e.dataTransfer.files[0];
-  if (pending) drop.querySelector('.sub').innerHTML =
-    `<span class="picked">${pending.name} · ${(pending.size/1048576).toFixed(1)} MB</span>`;
+  showPicked(e.dataTransfer.files[0]);
 };
-document.getElementById('file').onchange = () => {
-  pending = document.getElementById('file').files[0];
-  if (pending) drop.querySelector('.sub').innerHTML =
-    `<span class="picked">${pending.name} · ${(pending.size/1048576).toFixed(1)} MB</span>`;
-};
+document.getElementById('file').onchange = e => showPicked(e.target.files[0]);
 
-const esc = s => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let refreshing = false;
 
 async function refresh() {
-  const res = await fetch('/api/jobs');
-  const data = await res.json();
-  const rows = document.getElementById('rows');
-  if (!data.jobs.length) {
-    rows.innerHTML = '<div class="empty">No conversions yet — drop a book archive above.</div>';
-    return;
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const res = await fetch('/api/jobs');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const rows = document.getElementById('rows');
+    if (!data.jobs.length) {
+      rows.innerHTML = '<div class="empty">No conversions yet — drop a book archive above.</div>';
+      return;
+    }
+    rows.innerHTML = data.jobs.map(j => {
+      let meta = '';
+      if (j.meta && j.meta.archive_format) {
+        const parts = [j.meta.archive_format, `${j.meta.extracted_files || 0} files`];
+        if (j.meta.archive_password_used) parts.push('password used');
+        if (j.meta.backend) parts.push(j.meta.backend);
+        if (j.meta.ocr) parts.push('OCR');
+        meta = `<div class="meta">${parts.map(esc).join(' · ')}</div>`;
+      }
+      const status = ['queued', 'running', 'done', 'error'].includes(j.status) ? j.status : 'error';
+      const err = j.error ? `<div class="err">${esc(j.error)}</div>` : '';
+      const dl = status === 'done' ? `<a class="dl" href="/api/jobs/${encodeURIComponent(j.id)}/download">Download PDF</a>` : '';
+      return `<div class="job ${status}">
+        <div class="body">
+          <div class="name">${esc(j.filename)}</div>
+          ${meta}${err}
+        </div>
+        <span class="badge"><span class="dot"></span>${status}</span>
+        ${dl}
+      </div>`;
+    }).join('');
+  } catch (error) {
+    console.error('Could not refresh jobs:', error);
+  } finally {
+    refreshing = false;
   }
-  rows.innerHTML = data.jobs.map(j => {
-    const meta = j.meta ? `<div class="meta">${j.meta.archive_format || ''} · ${j.meta.extracted_files || 0} files${j.meta.archive_password_used ? ' · password used' : ''} · ${j.meta.backend || ''}${j.meta.ocr ? ' · OCR' : ''}</div>` : '';
-    const err = j.error ? `<div class="err">${esc(j.error)}</div>` : '';
-    const dl = j.status === 'done' ? `<a class="dl" href="/api/jobs/${j.id}/download">Download PDF</a>` : '';
-    return `<div class="job ${j.status}">
-      <div class="body">
-        <div class="name">${esc(j.filename)}</div>
-        ${meta}${err}
-      </div>
-      <span class="badge"><span class="dot"></span>${j.status}</span>
-      ${dl}
-    </div>`;
-  }).join('');
 }
 
 async function upload() {
   const f = pending || document.getElementById('file').files[0];
   if (!f) { msg('choose a file first'); return; }
+  const button = document.getElementById('upload');
+  button.disabled = true;
   msg('uploading ' + f.name + ' …');
-  const fd = new FormData();
-  fd.append('file', f);
-  if (document.getElementById('ocr').checked) fd.append('ocr', '1');
-  const res = await fetch('/api/jobs', { method: 'POST', body: fd });
-  if (!res.ok) { msg('upload failed: ' + await res.text()); return; }
-  msg('queued.');
-  pending = null;
-  drop.querySelector('.sub').textContent = 'or click to browse — zip · rar · 7z · uvz';
-  refresh();
+  try {
+    const fd = new FormData();
+    fd.append('file', f);
+    if (document.getElementById('ocr').checked) fd.append('ocr', '1');
+    const res = await fetch('/api/jobs', { method: 'POST', body: fd });
+    if (!res.ok) { msg('upload failed: ' + await res.text()); return; }
+    msg('queued.');
+    pending = null;
+    document.getElementById('file').value = '';
+    drop.querySelector('.sub').textContent = 'or click to browse — zip · rar · 7z · uvz';
+    await refresh();
+  } catch (error) {
+    msg('upload failed: network error');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 document.getElementById('upload').onclick = upload;
 refresh();
-setInterval(refresh, 3000);
+setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 </script>
 </body>
 </html>

@@ -34,7 +34,7 @@ COPY app ./app
 COPY driver ./driver
 COPY engine ./engine
 COPY wordlists ./wordlists
-RUN echo "rebuilding drivers" && make -C driver \
+RUN make -C driver \
  && rm -rf driver/*.o
 
 # Initialize a Wine prefix at build time so first boot is fast.
@@ -43,7 +43,7 @@ RUN echo "rebuilding drivers" && make -C driver \
 COPY vendor/ /srv/vendor/
 RUN mkdir -p /srv/vendor \
  && WINEPREFIX=/srv/.wine xvfb-run -a wine wineboot --init \
- && wineserver -w || true
+ && WINEPREFIX=/srv/.wine wineserver -w
 
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
@@ -54,4 +54,6 @@ ENV PDG2PDF_CONVERTER=auto \
     WINEPREFIX=/srv/.wine
 
 EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8000/ >/dev/null || exit 1
 CMD ["/entrypoint.sh"]

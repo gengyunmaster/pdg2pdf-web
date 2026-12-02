@@ -23,6 +23,10 @@ PASSWORD_LIST_FILE = (
 )
 
 MAX_UPLOAD_BYTES = int(os.environ.get("PDG2PDF_MAX_UPLOAD_MB", "2048")) * 1024 * 1024
+MAX_EXTRACTED_BYTES = int(
+    os.environ.get("PDG2PDF_MAX_EXTRACTED_MB", "8192")
+) * 1024 * 1024
+MAX_ARCHIVE_FILES = int(os.environ.get("PDG2PDF_MAX_ARCHIVE_FILES", "20000"))
 
 # "auto" (native engine, Wine fallback), "native", "wine_pdg2pic",
 # or "echo" (self-test backend, no Wine).

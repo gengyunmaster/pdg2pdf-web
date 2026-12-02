@@ -4,7 +4,7 @@ PDFs produced by the wrapper backend.
 For every archive in <inbox> with a matching oracle PDF in <oracle_dir>
 (match by the original filename recorded in the run log mapping):
   - engine-supported book: convert natively and compare page count, page
-    boxes, and byte-identity of embedded image streams;
+    boxes (1 pt decimal-rounding tolerance), and image content in order;
   - unsupported book: report as fallback (Wine handles it).
 
 Usage:
@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -23,14 +25,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.archives import extract_any, load_passwords  # noqa: E402
+from app.workers_support import book_root_or_raise  # noqa: E402
 from engine.convert import book_supported, convert_book  # noqa: E402
 from scripts.pdfimg import extract_images  # noqa: E402
 
 WORDLIST = Path(__file__).resolve().parent.parent / "wordlists" / "archive-passwords.txt"
 
 
-def page_boxes(pdf: bytes) -> list[tuple[int, int]]:
-    return [(round(float(w)), round(float(h))) for w, h in re.findall(
+def page_boxes(pdf: bytes) -> list[tuple[float, float]]:
+    return [(float(w), float(h)) for w, h in re.findall(
         rb"/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]", pdf)]
 
 
@@ -67,58 +70,108 @@ def _mask_padding(px: bytes, w: int, h: int) -> bytes:
 
 def _decode_ccitt(im):
     from engine.ccitt import decode_g4  # noqa: PLC0415
-    w = im.params.get("Columns") or im.width
-    h = im.params.get("Rows") or im.height
+    w = int(im.params.get("Columns") or im.width)
+    h = int(im.params.get("Rows") or im.height)
     try:
-        return decode_g4(im.raw, int(w), int(h))
-    except Exception:
+        decoded = decode_g4(im.raw, w, h)
+        if im.params.get("BlackIs1") != "true":
+            decoded = bytes(value ^ 0xFF for value in decoded)
+        return _mask_padding(decoded, w, h)
+    except (TypeError, ValueError):
         return None
 
 
 def _same_image(a, b) -> bool:
-    if a.raw == b.raw or a.raw == _jpeg_normalize(b.raw):
+    if ((a.width, a.height, a.colorspace, a.bits)
+            != (b.width, b.height, b.colorspace, b.bits)):
+        return False
+    if "DCT" in a.filter and "DCT" in b.filter:
+        return _jpeg_normalize(a.raw) == _jpeg_normalize(b.raw)
+    if a.raw == b.raw:
         return True
     if "CCITT" in a.filter and "CCITT" in b.filter:
         da, db = _decode_ccitt(a), _decode_ccitt(b)
-        if da is not None and db is not None:
-            w = int(a.params.get("Columns") or a.width)
-            h = int(a.params.get("Rows") or a.height)
-            return da == _mask_padding(db, w, h)
+        return da is not None and da == db
     return False
 
 
+def _poppler_image(pdf: Path, root: Path, page_number: int) -> tuple | None:
+    """Decode one image without page scaling using Poppler's C decoder."""
+    from engine.imgdec import png_decode  # noqa: PLC0415
+
+    root.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["pdfimages", "-f", str(page_number), "-l", str(page_number),
+         "-png", str(pdf), str(root / "image")],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    outputs = list(root.glob("image-*.png"))
+    if proc.returncode or len(outputs) != 1:
+        return None
+    width, height, _dpi, space, bits, pixels = png_decode(outputs[0].read_bytes())
+    if bits == 1:
+        pixels = _mask_padding(pixels, width, height)
+    return width, height, space, bits, pixels
+
+
 def compare(engine_pdf: bytes, oracle_pdf: bytes) -> dict:
-    eb, ob = page_boxes(engine_pdf), page_boxes(oracle_pdf)
-    eng_imgs = extract_images(engine_pdf)
-    orc_imgs = extract_images(oracle_pdf)
-    idx: dict[tuple, list] = {}
-    for im in orc_imgs:
-        idx.setdefault((im.width, im.height), []).append(im)
-    identical = 0
-    pixel_probes = 0
-    for im in eng_imgs:
-        cands = idx.get((im.width, im.height), [])
-        hit = any(im.raw == c.raw or im.raw == _jpeg_normalize(c.raw)
-                  for c in cands)
-        if not hit and "CCITT" in im.filter and pixel_probes < 5:
-            # byte-compare failed: verify a few pages pixel-by-pixel
-            for c in cands:
-                if "CCITT" in c.filter:
-                    da, db = _decode_ccitt(im), _decode_ccitt(c)
-                    if da is not None and db is not None:
-                        w = int(im.params.get("Columns") or im.width)
-                        h = int(im.params.get("Rows") or im.height)
-                        hit = da == _mask_padding(db, w, h)
-                        pixel_probes += 1
-                        break
-        if hit:
-            identical += 1
+    engine_boxes, oracle_boxes = page_boxes(engine_pdf), page_boxes(oracle_pdf)
+    engine_images = extract_images(engine_pdf)
+    oracle_images = extract_images(oracle_pdf)
+    matches: list[bool] = []
+    deferred: list[int] = []
+    for index, (engine, oracle) in enumerate(zip(engine_images, oracle_images)):
+        if "CCITT" in engine.filter and "CCITT" in oracle.filter:
+            same_polarity = ((engine.params.get("BlackIs1") == "true")
+                             == (oracle.params.get("BlackIs1") == "true"))
+            if engine.raw == oracle.raw and same_polarity:
+                matches.append(True)
+            else:
+                matches.append(False)
+                deferred.append(index)
+        else:
+            matches.append(_same_image(engine, oracle))
+    if deferred and shutil.which("pdfimages"):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            engine_pdf_path = root / "engine.pdf"
+            oracle_pdf_path = root / "oracle.pdf"
+            engine_pdf_path.write_bytes(engine_pdf)
+            oracle_pdf_path.write_bytes(oracle_pdf)
+            for index in deferred:
+                # Both writers place one image on each image-bearing page;
+                # BookInfo is a text-only appendix after all images.
+                engine = _poppler_image(
+                    engine_pdf_path, root / f"engine-{index}", index + 1
+                )
+                oracle = _poppler_image(
+                    oracle_pdf_path, root / f"oracle-{index}", index + 1
+                )
+                matches[index] = engine is not None and engine == oracle
+    elif deferred:
+        for index in deferred:
+            matches[index] = _same_image(engine_images[index], oracle_images[index])
+    matched = sum(matches)
+    streams_match = (len(engine_images) == len(oracle_images)
+                     and matched == len(engine_images))
+    box_deltas = [
+        max(abs(engine[0] - oracle[0]), abs(engine[1] - oracle[1]))
+        for engine, oracle in zip(engine_boxes, oracle_boxes)
+    ]
+    max_box_delta = max(box_deltas, default=0.0)
+    pages_match = (len(engine_boxes) == len(oracle_boxes)
+                   and max_box_delta <= 1.0)  # allow decimal rounding only
     return {
-        "engine_pages": len(eb), "oracle_pages": len(ob),
-        "pages_match": len(eb) == len(ob),
-        "engine_boxes": sorted(set(eb))[:3], "oracle_boxes": sorted(set(ob))[:3],
-        "streams_engine": len(eng_imgs), "streams_oracle": len(orc_imgs),
-        "streams_identical": identical,
+        "engine_pages": len(engine_boxes), "oracle_pages": len(oracle_boxes),
+        "pages_match": pages_match,
+        "boxes_exact": engine_boxes == oracle_boxes,
+        "max_box_delta": max_box_delta,
+        "engine_boxes": sorted(set(engine_boxes))[:3],
+        "oracle_boxes": sorted(set(oracle_boxes))[:3],
+        "streams_engine": len(engine_images), "streams_oracle": len(oracle_images),
+        "streams_identical": matched,
+        "streams_match": streams_match,
+        "match": pages_match and streams_match,
     }
 
 
@@ -132,7 +185,10 @@ def main(argv: list[str]) -> int:
     passwords = load_passwords(WORDLIST)
 
     stats = Counter()
-    rows = []
+
+    def report(name: str, tag: str, detail: str) -> None:
+        print(f"{tag:14s} {name}: {detail}", flush=True)
+
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         for arch in sorted(inbox.iterdir()):
@@ -144,38 +200,32 @@ def main(argv: list[str]) -> int:
                 continue
             dest = tmp / arch.stem
             try:
-                extract_any(arch, dest, passwords)
+                extracted = extract_any(arch, dest, passwords)
+                book_dir = book_root_or_raise(extracted)
             except Exception as exc:  # noqa: BLE001
-                rows.append((arch.name, "extract-failed", str(exc)[:60]))
+                report(arch.name, "extract-failed", str(exc)[:120])
                 stats["extract-failed"] += 1
                 continue
-            book_dir = dest
             if not book_supported(book_dir):
-                rows.append((arch.name, "fallback-wine",
-                             "encrypted V2 container"))
+                report(arch.name, "fallback-wine", "unsupported native payload")
                 stats["fallback"] += 1
                 continue
             out = tmp / f"{arch.stem}.engine.pdf"
             try:
                 n = convert_book(book_dir, out)
             except Exception as exc:  # noqa: BLE001
-                rows.append((arch.name, "engine-error", str(exc)[:60]))
+                report(arch.name, "engine-error", str(exc)[:120])
                 stats["engine-error"] += 1
                 continue
             r = compare(out.read_bytes(), oracle.read_bytes())
-            ok = r["pages_match"] and (
-                r["streams_identical"] == r["streams_engine"]
-                or r["streams_engine"] > 0)
-            tag = "OK" if r["pages_match"] else "MISMATCH"
-            rows.append((arch.name, tag,
-                         f"pages {r['engine_pages']}/{r['oracle_pages']} "
-                         f"identical-streams {r['streams_identical']}"
-                         f"/{r['streams_engine']}"))
-            stats["ok" if r["pages_match"] else "mismatch"] += 1
-    for name, tag, detail in rows:
-        print(f"{tag:14s} {name}: {detail}")
+            tag = "OK" if r["match"] else "MISMATCH"
+            report(arch.name, tag,
+                   f"pages {r['engine_pages']}/{r['oracle_pages']} "
+                   f"matched-streams {r['streams_identical']}"
+                   f"/{r['streams_engine']} (oracle {r['streams_oracle']})")
+            stats["ok" if r["match"] else "mismatch"] += 1
     print(f"\nsummary: {dict(stats)}")
-    return 0
+    return 1 if stats["mismatch"] or stats["engine-error"] or stats["extract-failed"] else 0
 
 
 if __name__ == "__main__":

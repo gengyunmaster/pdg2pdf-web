@@ -5,8 +5,8 @@ Pure-python, table driven. Validation strategy: the encoded streams are
 rendered by an external PDF engine (poppler) and pixel-compared against
 the decoded source PNGs — see scripts/diff_corpus.py / docker tests.
 
-Only encoding is implemented; the reference decoder is intentionally not
-reimplemented (poppler is the independent oracle).
+The small spec-based decoder is used for self-tests and differential
+comparisons; poppler remains the independent rendering oracle.
 """
 from __future__ import annotations
 
@@ -157,7 +157,7 @@ def _ce_packed(row: bytes, width: int) -> list[int]:
             if x < width:
                 ce.append(x)
         prev = last
-    ce.append(width)
+    ce.extend((width, width))
     return ce
 
 
@@ -168,7 +168,7 @@ def _changing_elements(line: list[int], width: int) -> list[int]:
         if line[x] != prev:
             ce.append(x)
             prev = line[x]
-    ce.append(width)
+    ce.extend((width, width))
     return ce
 
 
@@ -176,7 +176,7 @@ def encode_g4(pixels: bytes, width: int, height: int) -> bytes:
     """pixels: packed 1-bit rows (MSB first, 0=black), row stride padded."""
     stride = (width + 7) // 8
     bw = _Bits()
-    ref = [width]  # all-white reference line
+    ref = [width, width]  # all-white reference line
     for y in range(height):
         ce = _ce_packed(pixels[y * stride:(y + 1) * stride], width)
         _encode_row(bw, ce, ref, width)
@@ -195,7 +195,7 @@ def _encode_row(bw: _Bits, ce: list[int], ref: list[int],
     color = 0  # 0 = white
     i = 0  # index into ce
     while True:
-        b1, b2 = _ref_ce_after(ref, a0)
+        b1, b2 = _ref_ce_after(ref, a0, color, width)
         a1 = ce[i] if i < len(ce) else width
         a2 = ce[i + 1] if i + 1 < len(ce) else width
         if b2 < a1:
@@ -224,22 +224,23 @@ def _encode_row(bw: _Bits, ce: list[int], ref: list[int],
             break
 
 
-_INF = 1 << 30
+def _ref_ce_after(ref: list[int], pos: int, color: int, width: int):
+    """Return b1/b2: b1 is the first transition right of a0 whose new
+    reference-line color is opposite to the color at a0. Missing reference
+    changes are located on the imaginary element just after the last pixel."""
+    index = bisect.bisect_right(ref, pos)
+    while index < len(ref):
+        transition_color = 1 - (index % 2)  # index 0 changes white to black
+        if transition_color != color:
+            b1 = ref[index]
+            b2 = ref[index + 1] if index + 1 < len(ref) else width
+            return min(b1, width), min(b2, width)
+        index += 1
+    return width, width
 
 
-def _next_ref_ce(ref: list[int], pos: int) -> int:
-    """First changing element strictly right of pos on the reference
-    line (T.6 definition of b1/b2)."""
-    i = bisect.bisect_right(ref, pos)
-    return ref[i] if i < len(ref) else _INF
-
-
-def _ref_ce_after(ref: list[int], pos: int):
-    """(b1, b2) pair after pos."""
-    i = bisect.bisect_right(ref, pos)
-    b1 = ref[i] if i < len(ref) else _INF
-    b2 = ref[i + 1] if i + 1 < len(ref) else _INF
-    return b1, b2
+def _next_ref_ce(ref: list[int], pos: int, color: int, width: int) -> int:
+    return _ref_ce_after(ref, pos, color, width)[0]
 
 
 # --- spec-based decoder (for validation and tests) ----------------------
@@ -320,7 +321,7 @@ def decode_g4(data: bytes, width: int, height: int) -> bytes:
                 raise ValueError("bad 2D mode code")
             kind, val = m
             if kind == "V":
-                b1 = _next_ref_ce(ref, a0)
+                b1 = _next_ref_ce(ref, a0, color, width)
                 a1 = max(0, min(width, b1 + val))
                 if color and a1 > a0:
                     row[a0:a1] = b"\x01" * (a1 - a0)
@@ -328,9 +329,7 @@ def decode_g4(data: bytes, width: int, height: int) -> bytes:
                 a0 = a1
                 color ^= 1
             elif kind == "P":
-                _b1, b2 = _ref_ce_after(ref, a0)
-                if b2 >= (1 << 29):
-                    b2 = width
+                _b1, b2 = _ref_ce_after(ref, a0, color, width)
                 if color and b2 > a0:
                     row[a0:b2] = b"\x01" * (b2 - a0)
                 a0 = b2
