@@ -115,10 +115,13 @@ class PngRegressionTest(unittest.TestCase):
         self.assertEqual(dpi, 300)
 
     def test_valid_bitonal_density_is_preserved(self):
-        png = make_png(8, 1, 1, 0, [b"\xaa"])
+        base = make_png(8, 1, 1, 0, [b"\xaa"])
         density = chunk(b"pHYs", struct.pack(">IIB", 5906, 5906, 1))
-        png = png[:33] + density + png[33:]
-        self.assertEqual(png_decode(png)[2], 150)
+        valid = base[:33] + density + base[33:]
+        self.assertEqual(png_decode(valid)[2], 150)
+        low_density = chunk(b"pHYs", struct.pack(">IIB", 2835, 2835, 1))
+        low = base[:33] + low_density + base[33:]
+        self.assertEqual(png_decode(low)[2], 300)
 
     def test_truncated_png_raises_clean_error(self):
         png = make_png(2, 2, 8, 0, [b"12", b"34"])

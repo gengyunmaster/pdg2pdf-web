@@ -197,6 +197,8 @@ def main(argv: list[str]) -> int:
             job = mapping.get(arch.name)
             oracle = oracle_dir / f"result_{job}.pdf" if job else None
             if oracle is None or not oracle.exists():
+                report(arch.name, "missing-oracle", "no reference PDF/mapping")
+                stats["missing-oracle"] += 1
                 continue
             dest = tmp / arch.stem
             try:
@@ -225,7 +227,8 @@ def main(argv: list[str]) -> int:
                    f"/{r['streams_engine']} (oracle {r['streams_oracle']})")
             stats["ok" if r["match"] else "mismatch"] += 1
     print(f"\nsummary: {dict(stats)}")
-    return 1 if stats["mismatch"] or stats["engine-error"] or stats["extract-failed"] else 0
+    failures = ("mismatch", "engine-error", "extract-failed", "missing-oracle")
+    return 1 if any(stats[kind] for kind in failures) else 0
 
 
 if __name__ == "__main__":

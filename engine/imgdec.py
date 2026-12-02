@@ -10,7 +10,7 @@ import struct
 import zlib
 
 DEFAULT_DPI = 300
-MIN_DPI, MAX_DPI = 50, 1200
+MIN_DPI, MAX_DPI = 100, 1200
 
 
 def sane_dpi(dpi: int) -> int:
