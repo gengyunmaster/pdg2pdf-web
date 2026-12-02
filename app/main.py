@@ -6,14 +6,18 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 
 from .cleanup import cleaner_loop
-from .config import JOB_DIR, MAX_UPLOAD_BYTES, RESULT_DIR, UPLOAD_DIR, ensure_dirs
+from .config import (
+    CONVERTER_BACKEND, JOB_DIR, MAX_UPLOAD_BYTES, PDG2PIC_EXE, RESULT_DIR,
+    UPLOAD_DIR, ensure_dirs,
+)
 from .jobs import Job, list_all, load, save
 from .queueing import runner
 from .uploads import EmptyUpload, UploadTooLarge, store_upload
+from .workers import USER_BACKENDS
 
 STATIC_DIR = Path(__file__).parent / "static"
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
@@ -36,12 +40,40 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="pdg2pdf-web", version="0.1.0", lifespan=lifespan)
 
 
+@app.get("/api/config")
+async def client_config() -> dict:
+    return {
+        "default_backend": CONVERTER_BACKEND,
+        "selectable_backends": list(USER_BACKENDS),
+        "wine_available": PDG2PIC_EXE.is_file(),
+    }
+
+
 @app.post("/api/jobs")
-async def create_job(file: UploadFile, ocr: str | None = None) -> dict:
+async def create_job(
+    file: UploadFile,
+    ocr: str | None = Form(None),
+    backend: str | None = Form(None),
+) -> dict:
+    if backend and backend not in USER_BACKENDS:
+        await file.close()
+        raise HTTPException(
+            400, f"backend must be one of: {', '.join(USER_BACKENDS)}"
+        )
+    selected_backend = backend or CONVERTER_BACKEND
+    if selected_backend == "wine_pdg2pic" and ocr == "1":
+        await file.close()
+        raise HTTPException(
+            400, "OCR is not available with the Wine-only backend"
+        )
     name = _SAFE_NAME.sub("_", Path(file.filename or "upload.bin").name)
     name = name.strip(".") or "upload.bin"
     job = Job.new(name)
-    job.meta = {"ocr": ocr == "1", "stored": f"{job.id}_{name}"}
+    job.meta = {
+        "ocr": ocr == "1",
+        "backend": selected_backend,
+        "stored": f"{job.id}_{name}",
+    }
     dest = UPLOAD_DIR / job.meta["stored"]
     try:
         await store_upload(file, dest, MAX_UPLOAD_BYTES)
@@ -58,7 +90,9 @@ async def create_job(file: UploadFile, ocr: str | None = None) -> dict:
         dest.unlink(missing_ok=True)
         raise
     runner.enqueue(job.id)
-    return {"job_id": job.id, "status": job.status}
+    return {
+        "job_id": job.id, "status": job.status, "backend": selected_backend,
+    }
 
 
 @app.get("/api/jobs")

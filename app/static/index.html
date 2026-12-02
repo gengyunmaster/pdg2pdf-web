@@ -101,6 +101,21 @@
   #drop .picked { color: var(--ok); font-family: var(--mono); font-size: 0.85rem; }
 
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.9rem; margin-top: 1.1rem; }
+  label.backend {
+    display: inline-flex; align-items: center; gap: 0.5rem;
+    color: var(--text-dim); font-size: 0.84rem;
+  }
+  select {
+    appearance: none; border: 1px solid var(--border-strong); border-radius: 8px;
+    padding: 0.48rem 1.9rem 0.48rem 0.7rem; color: var(--text);
+    background: linear-gradient(45deg, transparent 50%, var(--accent) 50%) right 0.75rem center / 5px 5px no-repeat,
+                linear-gradient(135deg, var(--accent) 50%, transparent 50%) right 0.5rem center / 5px 5px no-repeat,
+                #0b1220;
+    font: inherit; cursor: pointer;
+  }
+  select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  select option { color: var(--text); background: #0b1220; }
+  select option:disabled { color: var(--text-faint); }
   button.primary {
     border: none; border-radius: 10px; padding: 0.62rem 1.5rem;
     font-size: 0.92rem; font-weight: 600; color: #06121f; cursor: pointer;
@@ -110,13 +125,16 @@
   }
   button.primary:hover { transform: translateY(-1px); box-shadow: 0 6px 24px rgba(34,211,238,.38); filter: brightness(1.08); }
   button.primary:active { transform: translateY(0); }
+  button.primary:disabled { cursor: wait; filter: grayscale(.3); opacity: .6; }
 
   label.ocr {
     display: inline-flex; align-items: center; gap: 0.5rem;
     font-size: 0.84rem; color: var(--text-dim); cursor: pointer; user-select: none;
   }
   label.ocr:hover { color: var(--text); }
+  label.ocr.disabled { opacity: .45; cursor: not-allowed; }
   label.ocr input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+  label.ocr.disabled input { cursor: not-allowed; }
 
   #msg { font-size: 0.82rem; color: var(--text-dim); font-family: var(--mono); }
 
@@ -210,8 +228,16 @@
     </div>
 
     <div class="controls">
+      <label class="backend">Backend
+        <select id="backend" aria-label="Conversion backend">
+          <option id="backend-default" value="">Server default</option>
+          <option value="auto">Auto (native + Pdg2Pic fallback)</option>
+          <option value="native">Native engine</option>
+          <option id="backend-wine" value="wine_pdg2pic">Windows Pdg2Pic (Wine)</option>
+        </select>
+      </label>
+      <label class="ocr" id="ocr-label"><input type="checkbox" id="ocr"> OCR text layer <span style="color:var(--text-faint)">(native path; slower)</span></label>
       <button id="upload" class="primary">Convert</button>
-      <label class="ocr"><input type="checkbox" id="ocr"> OCR text layer <span style="color:var(--text-faint)">(slower, adds searchable text)</span></label>
       <span id="msg"></span>
     </div>
   </div>
@@ -228,7 +254,37 @@
 <script>
 const msg = t => document.getElementById('msg').textContent = t;
 const drop = document.getElementById('drop');
+const backendSelect = document.getElementById('backend');
+const ocrCheckbox = document.getElementById('ocr');
 let pending = null;
+
+function syncOcrAvailability() {
+  const wineOnly = backendSelect.value === 'wine_pdg2pic';
+  ocrCheckbox.disabled = wineOnly;
+  if (wineOnly) ocrCheckbox.checked = false;
+  document.getElementById('ocr-label').classList.toggle('disabled', wineOnly);
+  ocrCheckbox.title = wineOnly ? 'OCR is available on the native engine path only.' : '';
+}
+backendSelect.addEventListener('change', syncOcrAvailability);
+
+async function loadConfig() {
+  try {
+    const res = await fetch('/api/config');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const config = await res.json();
+    document.getElementById('backend-default').textContent =
+      `Server default (${config.default_backend})`;
+    const wineOption = document.getElementById('backend-wine');
+    wineOption.disabled = !config.wine_available;
+    if (!config.wine_available) {
+      wineOption.textContent = 'Windows Pdg2Pic (Wine; executable not installed)';
+      if (backendSelect.value === 'wine_pdg2pic') backendSelect.value = '';
+      syncOcrAvailability();
+    }
+  } catch (error) {
+    console.error('Could not load server configuration:', error);
+  }
+}
 
 drop.onclick = () => document.getElementById('file').click();
 drop.onkeydown = e => {
@@ -267,12 +323,17 @@ async function refresh() {
     }
     rows.innerHTML = data.jobs.map(j => {
       let meta = '';
-      if (j.meta && j.meta.archive_format) {
-        const parts = [j.meta.archive_format, `${j.meta.extracted_files || 0} files`];
+      if (j.meta) {
+        const parts = [];
+        if (j.meta.archive_format) parts.push(j.meta.archive_format);
+        if (j.meta.extracted_files !== undefined) parts.push(`${j.meta.extracted_files} files`);
         if (j.meta.archive_password_used) parts.push('password used');
-        if (j.meta.backend) parts.push(j.meta.backend);
+        if (j.meta.backend) {
+          const labels = {auto: 'auto', native: 'native', wine_pdg2pic: 'Pdg2Pic (Wine)', echo: 'echo'};
+          parts.push(labels[j.meta.backend] || j.meta.backend);
+        }
         if (j.meta.ocr) parts.push('OCR');
-        meta = `<div class="meta">${parts.map(esc).join(' · ')}</div>`;
+        if (parts.length) meta = `<div class="meta">${parts.map(esc).join(' · ')}</div>`;
       }
       const status = ['queued', 'running', 'done', 'error'].includes(j.status) ? j.status : 'error';
       const err = j.error ? `<div class="err">${esc(j.error)}</div>` : '';
@@ -302,7 +363,8 @@ async function upload() {
   try {
     const fd = new FormData();
     fd.append('file', f);
-    if (document.getElementById('ocr').checked) fd.append('ocr', '1');
+    if (backendSelect.value) fd.append('backend', backendSelect.value);
+    if (ocrCheckbox.checked) fd.append('ocr', '1');
     const res = await fetch('/api/jobs', { method: 'POST', body: fd });
     if (!res.ok) { msg('upload failed: ' + await res.text()); return; }
     msg('queued.');
@@ -318,6 +380,8 @@ async function upload() {
 }
 
 document.getElementById('upload').onclick = upload;
+syncOcrAvailability();
+loadConfig();
 refresh();
 setInterval(() => { if (!document.hidden) refresh(); }, 3000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
