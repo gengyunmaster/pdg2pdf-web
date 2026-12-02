@@ -32,6 +32,14 @@ class BookRootTest(unittest.TestCase):
                 ["000001.pdg", "000002.pdg"],
             )
 
+    def test_plain_image_pages_are_accepted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "chapter").mkdir()
+            (root / "chapter" / "000001.png").write_bytes(b"image")
+            extracted = Extraction(root / "book.zip", "zip", root, None, 1)
+            self.assertEqual(book_root_or_raise(extracted), root / "chapter")
+
 
 class NativeWorkerTest(unittest.TestCase):
     def test_cpu_work_is_offloaded_from_event_loop(self):

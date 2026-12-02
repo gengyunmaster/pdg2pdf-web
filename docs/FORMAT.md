@@ -55,7 +55,8 @@ for JPEG, IHDR for PNG/TIFF/JP2). DPI may come from:
 
 When no valid DPI is known, 300 dpi matches the reference behavior on the
 calibration books. Invalid values such as a 157 pixels/metre PNG density
-(about 4 dpi) are treated as missing; valid image density is preserved.
+(about 4 dpi), and screen-resolution hints below 100 dpi, are treated as
+missing; valid image density at or above that threshold is preserved.
 
 ## 4. Naming convention and reading order
 
