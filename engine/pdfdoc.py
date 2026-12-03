@@ -18,6 +18,16 @@ class Page:
     filter: str
     decode_parms: str | None = None
     extra_content: bytes | None = None
+    layers: list["ImageLayer"] | None = None
+
+
+@dataclass
+class ImageLayer:
+    image: Page
+    x: int
+    y: int
+    width: int
+    height: int
 
 
 @dataclass
@@ -199,6 +209,19 @@ def _write_outlines(
         _write_outlines(writer, node.children, node.object_id, pages, page_ids)
 
 
+def _add_image(writer: _PdfWriter, page: Page) -> int:
+    parms = (f"/DecodeParms {page.decode_parms} ".encode("ascii")
+             if page.decode_parms else b"")
+    return writer.add(
+        b"<< /Type /XObject /Subtype /Image "
+        + f"/Width {page.width_px} /Height {page.height_px} ".encode("ascii")
+        + f"/ColorSpace {page.colorspace} /BitsPerComponent {page.bits} ".encode("ascii")
+        + f"/Filter {page.filter} ".encode("ascii") + parms
+        + f"/Length {len(page.stream)} ".encode("ascii")
+        + b">>\nstream\n" + page.stream + b"\nendstream"
+    )
+
+
 def write_pdf_to(
     output: BinaryIO,
     pages: list[PdfPage],
@@ -229,24 +252,28 @@ def write_pdf_to(
                 + f"/Contents {content_id} 0 R >>".encode("ascii")
             ))
             continue
-        parms = (f"/DecodeParms {page.decode_parms} ".encode("ascii")
-                 if page.decode_parms else b"")
-        image_id = writer.add(
-            b"<< /Type /XObject /Subtype /Image "
-            + f"/Width {page.width_px} /Height {page.height_px} ".encode("ascii")
-            + f"/ColorSpace {page.colorspace} /BitsPerComponent {page.bits} ".encode("ascii")
-            + f"/Filter {page.filter} ".encode("ascii") + parms
-            + f"/Length {len(page.stream)} ".encode("ascii")
-            + b">>\nstream\n" + page.stream + b"\nendstream"
-        )
+        image_id = _add_image(writer, page)
         width = page.width_px * 72.0 / page.dpi
         height = page.height_px * 72.0 / page.dpi
-        content = (
+        contents = [
             b"q\n"
             + f"{width:.2f} 0 0 {height:.2f} 0 0 cm /Im0 Do\nQ\n".encode("ascii")
-            + (page.extra_content or b"")
-        )
-        resources = f"/Resources << /XObject << /Im0 {image_id} 0 R >> ".encode("ascii")
+        ]
+        xobjects = [f"/Im0 {image_id} 0 R ".encode("ascii")]
+        for index, layer in enumerate(page.layers or [], 1):
+            layer_id = _add_image(writer, layer.image)
+            xobjects.append(f"/Im{index} {layer_id} 0 R ".encode("ascii"))
+            layer_width = layer.width * width / page.width_px
+            layer_height = layer.height * height / page.height_px
+            layer_x = layer.x * width / page.width_px
+            layer_y = height - (layer.y + layer.height) * height / page.height_px
+            contents.append(
+                b"q\n" + f"{layer_width:.2f} 0 0 {layer_height:.2f} "
+                f"{layer_x:.2f} {layer_y:.2f} cm /Im{index} Do\nQ\n".encode("ascii")
+            )
+        contents.append(page.extra_content or b"")
+        content = b"".join(contents)
+        resources = b"/Resources << /XObject << " + b"".join(xobjects) + b">> "
         if page.extra_content:
             resources += f"/Font << /F1 {cjk_font_id} 0 R >> ".encode("ascii")
         resources += b">> "

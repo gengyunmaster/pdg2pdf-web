@@ -1,0 +1,78 @@
+"""Regression tests for V2 DEAL, TEA, CCITT and layered PDF output."""
+from __future__ import annotations
+
+import random
+import struct
+import sys
+import unittest
+import zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from engine.pdfdoc import ImageLayer, Page, write_pdf  # noqa: E402
+from engine.pdgccitt import _decode_ccitt, _tea_decrypt  # noqa: E402
+from engine.pdgdeal import (  # noqa: E402
+    _AA, _AUX, _deal_decrypt, _deal_encrypt, decrypt_aa_jpeg,
+)
+from scripts.pdfimg import extract_images  # noqa: E402
+
+
+class DealTest(unittest.TestCase):
+    def test_known_auxiliary_and_aa_blocks(self):
+        ciphertext = bytes.fromhex("ceca87942baf68ff7498629c6602f2dc")
+        intermediate = bytes.fromhex("ba643423573d340817b19a9682066ab4")
+        plaintext = bytes.fromhex("ffd8ffe000104a46494600010201012c")
+        self.assertEqual(_deal_decrypt(ciphertext, _AUX), intermediate)
+        self.assertEqual(_deal_decrypt(intermediate, _AA), plaintext)
+        self.assertEqual(_deal_encrypt(intermediate, _AUX), ciphertext)
+        self.assertEqual(_deal_encrypt(plaintext, _AA), intermediate)
+
+    def test_aa_container_roundtrip(self):
+        rng = random.Random(42)
+        plaintext = b"\xff\xd8\xff\xe0" + bytes(
+            rng.randrange(256) for _ in range(576 - 4)
+        )
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0E], header[0x0F] = 0x4A, 0xAA
+        header[0x38], header[0x39] = 2, 0x86
+        struct.pack_into("<II", header, 0x18, 140, len(plaintext))
+        encrypted = bytearray(plaintext)
+        for position in range(0, 544, 32):
+            block = _deal_encrypt(plaintext[position:position + 16], _AA)
+            block = _deal_encrypt(block, _AUX)
+            encrypted[position:position + 16] = block
+        container = bytes(header + encrypted)
+        self.assertEqual(decrypt_aa_jpeg(container), plaintext)
+
+
+class BitonalTest(unittest.TestCase):
+    def test_tea_known_block(self):
+        ciphertext = bytes.fromhex("3e8cc00bb834b811a1c35621a39aa943")
+        plaintext = bytes.fromhex("ffe5b63765b66078ffffffffffffffff")
+        key_data = bytes.fromhex(
+            "000000000000000000000000000000000000000000000000000000000000"
+            "2f2900000000000000000000000000000000"
+        )
+        self.assertEqual(_tea_decrypt(ciphertext, key_data), plaintext)
+
+    def test_blank_ccitt_rows(self):
+        self.assertEqual(_decode_ccitt(b"\xff\xff", 8, 8), b"\xff" * 8)
+
+
+class LayeredPdfTest(unittest.TestCase):
+    def test_overlay_is_a_separate_image(self):
+        base = Page(8, 8, 300, "/DeviceGray", 8,
+                    zlib.compress(bytes(64)), "/FlateDecode")
+        overlay = Page(2, 2, 300, "/DeviceGray", 8,
+                       zlib.compress(bytes(4)), "/FlateDecode")
+        base.layers = [ImageLayer(overlay, 1, 2, 2, 2)]
+        pdf = write_pdf([base])
+        self.assertEqual(len(extract_images(pdf)), 2)
+        self.assertIn(b"/Im1 Do", pdf)
+        self.assertIn(b" /Im1 ", pdf)
+
+
+if __name__ == "__main__":
+    unittest.main()

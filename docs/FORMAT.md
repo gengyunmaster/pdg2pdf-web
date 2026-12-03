@@ -99,41 +99,48 @@ yet fully pinned down. It will be recovered by:
 3. validating the self-developed decoder against the reference outputs
    until byte-identical page images are produced.
 
-## 6b. The encrypted V2 container family (corpus findings)
+## 6b. V2 02/AA containers (recovered)
 
-A minority of pages (~6% of our corpus) live in a container with magic
-``48 48`` (``"HH"``) plus a 2-byte variant tag (observed: ``02 00``,
-``02 4a``). Differential analysis against the reference outputs shows:
+The container starts with `HH`. The original payload type is at `0x0E` and
+the encryption family is at `0x0F`. The base payload offset and length are
+little-endian u32 values at `0x18` and `0x1C`; page dimensions are u16 values
+at `0x10` and `0x12`.
 
-- page width/height as little-endian u16 pair at offset 16;
-- a layer directory of 20-byte records ``[u32 payload_offset]
-  [u32 payload_length] ...``; records start after the fixed header
-  (observed at offset 24 for a single-layer file, offset 152 for a
-  multi-layer one; layer payloads are packed contiguously to EOF);
-- JPEG layers are self-delimiting and can be walked by scanning for
-  ``FF D8 FF`` / ``FF D9`` pairs;
-- the bitonal base layer payload is NOT stored verbatim: it is
-  transformed (high entropy; not XOR/reversal/bit-reversal, not
-  zlib/gzip/bz2/lzma). Until it is cracked, such books go through the
-  optional Wine backend.
+### AA payloads
 
-### Static-analysis progress (Pdg2Pic.exe)
+AA uses a fixed-key, 128-bit-block DEAL construction with DES as its round
+function. Only the first 544 payload bytes are transformed: within each
+32-byte group, the first 16 bytes are decrypted and the second 16 bytes are
+left unchanged. A header marked with auxiliary type `0x86` requires an
+additional fixed-key DEAL pass before the AA pass and a 49-pixel width
+correction. JPEG data after the encrypted prefix remains byte-for-byte intact.
 
-The format-detect dispatch lives around 0x5c6600-0x5c6700. The sniffer
-at 0x5c6738 cascades over payload magics: JPEG (``FF D8``), PNG
-(``89 50 4E 47``), ``GIF8``, ``BM``, TIFF (``II``/``MM``), WEBP at
-offset 8, DjVu (``AT&T``); GIF dimensions are the little-endian u16 pair
-at offsets 6/8 (codec tag 0x60), WEBP's branch (0x5c6c7d) calls
-0x5f99b4 with tag 0xC00, TIFF (0x5c6cd2) calls 0x5dd1cc. The encrypted
-V2 branch runs through 0x5c7bb0 / 0x5c7b44 — the transform itself is one
-call level deeper and remains unrecovered. Bookmarks (default, no
-bookcontents.dat): the reference emits a flat outline — section firsts
-(封面/书名页/版权/前言/目录) in the order cov,bok,leg,fow,! — one entry
-per body page titled by printed page number, and 封底 (bac page, or the
-last page when bac is absent; cov002 then acts as the back cover and is
-moved to the end). BookInfo.dat is appended as a text page set in
-STSong-Light (UniGB-UCS2-H with UTF-16BE character codes, Tm-per-line,
-first baseline height-79.2, 14 pt leading).
+### 02 bitonal payloads
+
+The 02 bitonal variant derives a 128-bit key from MD5 of the 48-byte KeyData
+field at `0x40`. Its 16-round, four-word TEA-like transform is applied to
+consecutive 16-byte blocks; a final partial block is unchanged. The resulting
+stream uses standard T.4 run codes and T.6 mode codes, but its line state is
+not interchangeable with an ordinary PDF G4 stream: decoding starts with a
+black run and a zero-based reference array. Decoded pixels are therefore
+re-encoded with the project's validated G4 encoder.
+
+### Multilayer pages
+
+The number of additional image layers is at `0x15`. Layer records begin at
+`0x8C` and contain 20 bytes each: a type word, four u16 rectangle coordinates
+(`x`, `y`, `right`, `bottom`), and u32 payload offset/length fields. Observed
+type-1 layers contain complete JPEG streams. The PDF writer retains the base
+bitonal image and places each JPEG over it using the recorded top-left-origin
+rectangle; no layer is rasterized or recompressed.
+
+Unseen encryption families still raise a fallback signal. Machine/account-
+bound 6x and DRM variants are not implemented.
+
+Related output rules: the reference emits section bookmarks and body-page
+bookmarks, moves `cov002` to the end when it acts as a back cover, and appends
+BookInfo.dat as a text page set in STSong-Light (UniGB-UCS2-H with UTF-16BE
+character codes, Tm-per-line, first baseline height-79.2, 14 pt leading).
 
 ## 7. Scope notes
 

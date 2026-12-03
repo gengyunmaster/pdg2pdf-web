@@ -1,7 +1,7 @@
 """Engine orchestration: a folder of PDG pages -> one PDF.
 
-JPEG and PNG payloads are handled natively. Other containers and text-type
-books raise UnsupportedPayload so the caller can use the wrapper backend.
+JPEG, PNG, and observed V2 02/AA payloads are handled natively. Other
+containers and text-type books raise UnsupportedPayload for fallback.
 """
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import zlib
 from pathlib import Path
 
 from .imgdec import UnsupportedImage, jpeg_details, png_decode
-from .pdfdoc import OutlineEntry, Page, TextPage, write_pdf_file
-from .pdgspec import default_bookmarks, list_pages, sniff_file
+from .pdfdoc import ImageLayer, OutlineEntry, Page, TextPage, write_pdf_file
+from .pdgspec import default_bookmarks, list_pages, sniff, sniff_file
 
 
 class UnsupportedPayload(Exception):
@@ -45,19 +45,55 @@ def _strip_app14(data: bytes) -> bytes:
     return bytes(out)
 
 
+def _jpeg_page(data: bytes) -> Page:
+    w, h, dpi, components = jpeg_details(data)
+    if components == 1:
+        colorspace = "/DeviceGray"
+    elif components == 3:
+        colorspace = "/DeviceRGB"
+    else:
+        raise UnsupportedImage(f"unsupported JPEG components={components}")
+    return Page(w, h, dpi, colorspace, 8,
+                _strip_app14(data), "/DCTDecode")
+
+
+def _v2_bitonal_page(data: bytes) -> Page:
+    from .ccitt import encode_g4
+    from .pdgccitt import decode_v2_bitonal
+
+    decoded = decode_v2_bitonal(data)
+    width, height = decoded.width, decoded.height
+    g4 = encode_g4(decoded.pixels, width, height)
+    parms = f"<< /K -1 /Columns {width} /Rows {height} /BlackIs1 true >>"
+    page = Page(width, height, 300, "/DeviceGray", 1, g4,
+                "/CCITTFaxDecode", decode_parms=parms)
+    page.layers = [
+        ImageLayer(_jpeg_page(layer.data), layer.x, layer.y,
+                   layer.width, layer.height)
+        for layer in decoded.layers
+    ]
+    return page
+
+
 def _load_page(path: Path) -> Page:
-    kind = sniff_file(path)
     data = path.read_bytes()
+    if data.startswith(b"HH"):
+        from .pdgccitt import is_v2_bitonal
+        if is_v2_bitonal(data):
+            try:
+                return _v2_bitonal_page(data)
+            except ValueError as exc:
+                raise UnsupportedPayload(path, "v2-bitonal") from exc
+        from .pdgdeal import decrypt_aa_jpeg, is_aa_jpeg
+        if not is_aa_jpeg(data):
+            raise UnsupportedPayload(path, "encrypted-v2")
+        try:
+            data = decrypt_aa_jpeg(data)
+        except ValueError as exc:
+            raise UnsupportedPayload(path, "aa-jpeg") from exc
+    kind = sniff(data[:16])
     if kind == "jpeg":
-        w, h, dpi, components = jpeg_details(data)
-        if components == 1:
-            colorspace = "/DeviceGray"
-        elif components == 3:
-            colorspace = "/DeviceRGB"
-        else:
-            raise UnsupportedImage(f"unsupported JPEG components={components}")
-        return Page(w, h, dpi, colorspace, 8,
-                    _strip_app14(data), "/DCTDecode")
+        return _jpeg_page(data)
     if kind == "png":
         w, h, dpi, cs, bits, raw = png_decode(data)
         if bits == 1:
@@ -83,13 +119,20 @@ def _normalize_width(pages: list[Page]) -> None:
 
 
 def book_supported(src_dir: Path) -> bool:
-    """True when every page is a self-describing image (jpeg/png). The
-    encrypted V2 'HH' container family and DjVu/JP2/TIFF payloads are not
-    yet handled by the self-developed engine."""
+    """True when all pages are supported JPEG, PNG, or V2 02/AA payloads."""
     pages = list_pages(src_dir)
     if not pages:
         return False
-    return all(sniff_file(p) in ("jpeg", "png") for p in pages)
+    for page in pages:
+        if sniff_file(page) in ("jpeg", "png"):
+            continue
+        with page.open("rb") as source:
+            header = source.read(140)
+        from .pdgdeal import is_aa_jpeg
+        from .pdgccitt import is_v2_bitonal
+        if not is_aa_jpeg(header) and not is_v2_bitonal(header):
+            return False
+    return True
 
 
 
