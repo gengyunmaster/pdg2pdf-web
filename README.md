@@ -19,9 +19,9 @@ Linux Docker container; users only need a browser.
 - **Per-book backend selection** in the UI: automatic mode, the self-developed
   native engine, or the Windows Pdg2Pic program under Wine. The selected
   backend is persisted with the job and shown in its status.
-- **Automatic fallback** to a Wine wrapper around the original freeware
-  `Pdg2Pic` for the encrypted V2 container family that the engine does not
-  handle yet (see `docs/FORMAT.md` §6b).
+- **Automatic fallback** to the Wine wrapper for payload or encryption
+  variants the native engine does not support. Observed V2 02/AA JPEG and
+  bitonal multilayer containers are decoded natively (see `docs/FORMAT.md`).
 - **Optional OCR text layer on every conversion backend** (Tesseract,
   `chi_sim` + `eng`): per-book checkbox or `PDG2PDF_OCR=1`; adds selectable,
   searchable hidden text. Native pages are OCR'd during conversion; Pdg2Pic
@@ -72,6 +72,8 @@ app/workers/    converter backends (auto / native / wine_pdg2pic / echo)
 engine/         self-developed engine (spec in docs/FORMAT.md)
   pdgspec.py      payload sniffing, reading order, bookmark rules
   imgdec.py       PNG decoding (gray/RGB/1-bit/palette), JPEG info
+  pdgdeal.py      fixed-key AA DEAL decoding
+  pdgccitt.py     V2 02/AA bitonal and multilayer decoding
   ccitt.py        CCITT T.6 (G4) encoder + decoder
   pdfdoc.py       minimal PDF writer (images, text pages, outlines)
   ocr.py          Tesseract hidden-text layer
@@ -110,9 +112,9 @@ docker compose up --build
 
 Notes:
 
-- Without `vendor/Pdg2Pic.exe` the image still builds and runs; books that
-  need the Wine fallback (the encrypted V2 container family) will fail with a
-  clear error, everything else converts fine.
+- Without `vendor/Pdg2Pic.exe` the image still builds and runs; observed
+  V2 02/AA books convert natively. Only unsupported variants and payloads
+  need the Wine fallback and will fail clearly if the executable is absent.
 - The archive password word list is bundled — nothing else to prepare.
 - Choose **Backend** per upload: automatic, native-only, or Windows Pdg2Pic.
   Pdg2Pic requires the BYOB executable described above.
@@ -151,7 +153,7 @@ Open `http://<host>:8000`.
 Two optional mounts for the target machine:
 
 - `-v /path/to/Pdg2Pic.exe:/srv/vendor/Pdg2Pic.exe:ro` — provide the BYOB
-  binary so encrypted-V2 books can fall back to the Wine wrapper.
+  binary for unsupported variants that still need the Wine wrapper.
 - `-v /path/to/my-wordlist.txt:/srv/vendor/passwords.txt:ro` plus
   `-e PDG2PDF_PASSWORD_LIST=/srv/vendor/passwords.txt` — use your own
   archive password list.
@@ -205,9 +207,11 @@ from our own format analysis (`docs/FORMAT.md`):
 - Every page of a book is normalized to one width; bookmarks follow the
   reference rules (section first pages + body page numbers, `cov002` as back
   cover); `BookInfo.dat` becomes a searchable text page.
-- Books containing the encrypted V2 'HH' container family raise a fallback
-  signal; the `auto` backend then re-runs the whole book through the Wine
-  wrapper, so every book still converts.
+- V2 02 bitonal pages are decoded with the recovered MD5/TEA and CCITT
+  variant; AA pages use fixed-key DEAL, including the auxiliary 0x86 layer.
+  Multilayer pages preserve the CCITT base and place JPEG layers at their
+  original rectangles. Unsupported containers raise a fallback signal for
+  `auto` rather than producing a partial PDF.
 
 Our 28-book calibration corpus is kept private. The differential harness
 checks page order, page boxes (with a 1 pt rounding tolerance), and every
@@ -218,7 +222,7 @@ native engine preserves the source pixels instead of reproducing that bug.
 
 ## Wine wrapper backend (BYOB)
 
-For encrypted V2 containers, conversion is performed by the original
+For unsupported container variants, conversion can be performed by the original
 freeware `Pdg2Pic` (by Jian Ma / strnghrs) running under Wine/Xvfb, driven
 by a small Win32 message-level automation program (`driver/pdrive_main.c`,
 cross-compiled with MinGW at image build time — no Windows machine needed).
@@ -270,9 +274,9 @@ The `driver/` directory also contains the recon tools (`windowdump`,
 
 ## Known limitations
 
-- Encrypted V2 'HH' containers need decoder reverse engineering; until then
-  they go through the Wine fallback (entry points documented in
-  `docs/FORMAT.md` §6b). Requires the BYOB binary.
+- V2 02 and AA JPEG/bitonal multilayer books are supported natively. Other
+  encryption families (including machine/account-bound 6x and DRM) and unseen
+  variants remain outside the native decoder and may require the BYOB wrapper.
 - DjVu / JPEG2000 payloads: not present in our calibration corpus; the
   engine raises `UnsupportedPayload` and the `auto` backend falls back.
 - OCR quality depends on Tesseract (`chi_sim`); weak on old prints and
@@ -312,8 +316,9 @@ the container port private on trusted-only installations.
 - [x] CCITT G4 encoding for bitonal pages
 - [x] OCR text layer (Tesseract), per-book option
 - [x] End-to-end and differential testing
-- [ ] Encrypted V2 container decryption (reverse engineering; entry points
-      documented in `docs/FORMAT.md`)
+- [x] Encrypted V2 02/AA container decryption, bitonal layers and JPEG overlays
+      (implementation and format notes in `engine/pdgdeal.py`,
+      `engine/pdgccitt.py`, and `docs/FORMAT.md`)
 - [ ] DjVu / JPEG2000 payload support (needs sample books)
 - [x] Storage retention (auto-delete uploads/PDFs/records after 24 h by default)
 - [ ] First release
