@@ -1,7 +1,8 @@
 """Engine orchestration: a folder of PDG pages -> one PDF.
 
-JPEG, PNG, bitonal TIFF, and observed V2 02/03/04/AA payloads are handled
-natively. Other containers and text-type books raise UnsupportedPayload for fallback.
+JPEG, PNG, bitonal TIFF, DjVu, and observed V2 02/03/04/05/AA payloads are
+handled natively. Other containers and text-type books raise UnsupportedPayload
+for fallback.
 """
 from __future__ import annotations
 
@@ -84,6 +85,19 @@ def _tiff_page(data: bytes) -> Page:
                 "/CCITTFaxDecode", decode_parms=parms)
 
 
+def _djvu_page(data: bytes) -> Page:
+    from .djvu import djvu_decode
+    width, height, dpi, colorspace, bits, pixels = djvu_decode(data)
+    if bits == 1:
+        from .ccitt import encode_g4
+        stream = encode_g4(pixels, width, height)
+        parms = f"<< /K -1 /Columns {width} /Rows {height} /BlackIs1 true >>"
+        return Page(width, height, dpi, colorspace, bits, stream,
+                    "/CCITTFaxDecode", decode_parms=parms)
+    return Page(width, height, dpi, colorspace, bits, zlib.compress(pixels),
+                "/FlateDecode")
+
+
 def _load_page(path: Path) -> Page:
     data = path.read_bytes()
     if data.startswith(b"HH"):
@@ -121,6 +135,8 @@ def _load_page(path: Path) -> Page:
         return Page(w, h, dpi, cs, bits, zlib.compress(raw), "/FlateDecode")
     if kind == "tiff":
         return _tiff_page(data)
+    if kind == "djvu":
+        return _djvu_page(data)
     raise UnsupportedPayload(path, kind)
 
 
@@ -137,20 +153,21 @@ def _normalize_width(pages: list[Page]) -> None:
 
 
 def book_supported(src_dir: Path) -> bool:
-    """True for supported images and observed V2 02/03/04/AA payloads."""
+    """True for supported images and observed V2 02/03/04/05/AA payloads."""
     pages = list_pages(src_dir)
     if not pages:
         return False
     for page in pages:
-        if sniff_file(page) in ("jpeg", "png", "tiff"):
+        if sniff_file(page) in ("jpeg", "png", "tiff", "djvu"):
             continue
         with page.open("rb") as source:
             header = source.read(140)
         from .pdgdeal import is_aa_jpeg
         from .pdgccitt import is_v2_bitonal
         if not is_aa_jpeg(header) and not is_v2_bitonal(header):
-            if (len(header) >= 140 and header[0x0E] == 0x4A
-                    and header[0x0F] in (0x03, 0x04)):
+            if (len(header) >= 140
+                    and ((header[0x0E] == 0x4A and header[0x0F] in (0x03, 0x04))
+                         or (header[0x0E] == 0x44 and header[0x0F] == 0x05))):
                 continue
             return False
     return True

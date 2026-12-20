@@ -10,8 +10,8 @@ Linux Docker container; users only need a browser.
 - **Drag & drop upload** of zip/rar/7z/uvz archives; nested folders and
   password-protected archives (tried against a bundled word list) are handled.
   Member paths, file counts and expanded sizes are validated before extraction.
-- **Self-developed conversion engine by default** (`engine/`, pure Python
-  standard library): PDG payload sniffing, reading-order sorting, JPEG
+- **Self-developed conversion engine by default** (`engine/`, standard-library
+  Python plus DjVuLibre for DjVu rasterization): PDG payload sniffing, reading-order sorting, JPEG
   pass-through (including grayscale JPEG), PNG decoding (gray/RGB/palette,
   including low-bit-depth images), bitonal CCITT G4 TIFF decoding, CCITT G4 bitonal encoding, uniform page
   width, nested PDF bookmarks, BookInfo
@@ -20,8 +20,8 @@ Linux Docker container; users only need a browser.
   native engine, or the Windows Pdg2Pic program under Wine. The selected
   backend is persisted with the job and shown in its status.
 - **Automatic fallback** to the Wine wrapper for payload or encryption
-  variants the native engine does not support. Observed V2 02/03/04/AA JPEG and
-  bitonal multilayer containers are decoded natively (see `docs/FORMAT.md`).
+  variants the native engine does not support. Observed V2 02/03/04/05/AA JPEG,
+  DjVu and bitonal multilayer containers are decoded natively (see `docs/FORMAT.md`).
 - **Optional OCR text layer on every conversion backend** (Tesseract,
   `chi_sim` + `eng`): per-book checkbox or `PDG2PDF_OCR=1`; adds selectable,
   searchable hidden text. Native pages are OCR'd during conversion; Pdg2Pic
@@ -75,6 +75,7 @@ engine/         self-developed engine (spec in docs/FORMAT.md)
   pdgdeal.py      fixed-key AA DEAL decoding
   pdgccitt.py     V2 TEA decryption and 02/AA bitonal/multilayer decoding
   ccitt.py        CCITT T.6 (G4) encoder + decoder
+  djvu.py         DjVuLibre decoding and PNM normalization
   pdfdoc.py       minimal PDF writer (images, text pages, outlines)
   ocr.py          Tesseract hidden-text layer
   convert.py      orchestration + `python -m engine.convert <dir> <out.pdf>`
@@ -113,7 +114,7 @@ docker compose up --build
 Notes:
 
 - Without `vendor/Pdg2Pic.exe` the image still builds and runs; observed
-  V2 02/03/04/AA books convert natively. Only unsupported variants and payloads
+  V2 02/03/04/05/AA books convert natively. Only unsupported variants and payloads
   need the Wine fallback and will fail clearly if the executable is absent.
 - The archive password word list is bundled — nothing else to prepare.
 - Choose **Backend** per upload: automatic, native-only, or Windows Pdg2Pic.
@@ -196,8 +197,9 @@ list via `PDG2PDF_PASSWORD_LIST`.
 
 ## Native engine details
 
-The default engine is a pure-standard-library Python implementation written
-from our own format analysis (`docs/FORMAT.md`):
+The default engine is a standard-library Python implementation written
+from our own format analysis (`docs/FORMAT.md`), with DjVuLibre used for DjVu
+rasterization:
 
 - Pages whose payloads are complete image formats (JPEG, PNG) are converted
   directly. JPEGs are embedded byte-for-byte the way the reference tool does
@@ -274,11 +276,12 @@ The `driver/` directory also contains the recon tools (`windowdump`,
 
 ## Known limitations
 
-- V2 02/03/04 and AA JPEG/bitonal multilayer books are supported natively. Other
+- V2 02/03/04/05 and AA JPEG, DjVu and bitonal multilayer books are supported
+  natively. Other
   encryption families (including machine/account-bound 6x and DRM) and unseen
   variants remain outside the native decoder and may require the BYOB wrapper.
-- DjVu / JPEG2000 payloads: not present in our calibration corpus; the
-  engine raises `UnsupportedPayload` and the `auto` backend falls back.
+- JPEG2000 payloads: not present in our calibration corpus; the engine raises
+  `UnsupportedPayload` and the `auto` backend falls back.
 - OCR quality depends on Tesseract (`chi_sim`); weak on old prints and
   handwriting. Post-processing large Pdg2Pic PDFs is CPU-intensive because
   every page is rendered and recognized; blank pages may have no text layer.
@@ -316,10 +319,11 @@ the container port private on trusted-only installations.
 - [x] CCITT G4 encoding for bitonal pages
 - [x] OCR text layer (Tesseract), per-book option
 - [x] End-to-end and differential testing
-- [x] Encrypted V2 02/03/04/AA container decryption, bitonal layers and JPEG overlays
+- [x] Encrypted V2 02/03/04/05/AA container decryption, bitonal layers and JPEG overlays
       (implementation and format notes in `engine/pdgdeal.py`,
       `engine/pdgccitt.py`, and `docs/FORMAT.md`)
-- [ ] DjVu / JPEG2000 payload support (needs sample books)
+- [x] Direct and V2 05 DjVu payload support through DjVuLibre
+- [ ] JPEG2000 payload support (needs sample books)
 - [x] Storage retention (auto-delete uploads/PDFs/records after 24 h by default)
 - [ ] First release
 

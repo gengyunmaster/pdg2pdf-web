@@ -123,12 +123,17 @@ left unchanged. A header marked with auxiliary type `0x86` requires an
 additional fixed-key DEAL pass before the AA pass and a 49-pixel width
 correction. JPEG data after the encrypted prefix remains byte-for-byte intact.
 
-### 03/04 JPEG payloads
+### 03/04/05 TEA payloads
 
-The 03 and 04 variants use the same block transform as 02, but XOR the first
-eight bytes of the MD5 digest with a variant-specific constant before creating
-the four key words. The recovered payload is a complete JPEG stream, so it can
-be embedded without pixel recompression.
+The 03, 04 and 05 variants use the same block transform as 02, but XOR the
+first eight bytes of the MD5 digest with a variant-specific constant before
+creating the four key words. The 03/04 samples recover complete JPEG streams.
+The 05 samples recover single-page DjVu documents.
+
+Direct and 05 DjVu pages are rasterized with DjVuLibre. Its PNM output retains
+bitonal, grayscale and RGB page types; bitonal rows are then encoded as G4 and
+the other types are compressed without changing their samples. DjVu INFO
+supplies the page density.
 
 ### 02 bitonal payloads
 
