@@ -73,6 +73,7 @@ def _validate_member(name: str) -> None:
     path = PurePosixPath(normalized)
     if (not name or "\x00" in name or "\n" in name or "\r" in name
             or path.is_absolute() or PureWindowsPath(name).drive
+            or any(len(part.encode("utf-8")) > 255 for part in path.parts)
             or any(part in (".", "..") for part in path.parts)):
         raise UnsafeArchive(f"unsafe archive member path: {name!r}")
 
@@ -171,6 +172,20 @@ def _extract_with_7z(
     )
 
 
+def _zip_member_name(info) -> str:
+    name = info.filename
+    if info.flag_bits & 0x800:
+        return name
+    try:
+        raw = name.encode("cp437")
+        decoded = raw.decode("gb18030")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return name
+    if any("\u2e80" <= char <= "\u9fff" for char in decoded):
+        return decoded
+    return name
+
+
 def _extract_zip_stdlib(
     archive: Path,
     dest: Path,
@@ -184,12 +199,13 @@ def _extract_zip_stdlib(
             raise _EncryptedZip
         files = [info for info in infos if not info.is_dir()]
         for info in infos:
-            _validate_member(info.filename)
+            _validate_member(_zip_member_name(info))
         _check_limits([info.file_size for info in files], max_bytes, max_files)
         dest.mkdir(parents=True, exist_ok=True)
         try:
             for info in infos:
-                relative = PurePosixPath(info.filename.replace("\\", "/"))
+                name = _zip_member_name(info)
+                relative = PurePosixPath(name.replace("\\", "/"))
                 target = dest.joinpath(*relative.parts)
                 if info.is_dir():
                     target.mkdir(parents=True, exist_ok=True)
