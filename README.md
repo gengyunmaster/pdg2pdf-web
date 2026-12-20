@@ -11,21 +11,23 @@ Linux Docker container; users only need a browser.
   password-protected archives (tried against a bundled word list) are handled.
   Member paths, file counts and expanded sizes are validated before extraction.
 - **Self-developed conversion engine by default** (`engine/`, standard-library
-  Python plus DjVuLibre for DjVu rasterization): PDG payload sniffing, reading-order sorting, JPEG
-  pass-through (including grayscale JPEG), PNG decoding (gray/RGB/palette,
-  including low-bit-depth images), bitonal CCITT G4 TIFF decoding, CCITT G4 bitonal encoding, uniform page
-  width, nested PDF bookmarks, BookInfo
-  appendix page, CJK text rendering.
+  Python plus DjVuLibre for DjVu rasterization): PDG payload sniffing,
+  reading-order sorting, JPEG pass-through (including grayscale JPEG), PNG
+  decoding (gray/RGB/palette, including low-bit-depth images), bitonal CCITT G4
+  TIFF decoding, CCITT G4 bitonal encoding, uniform page width, nested PDF
+  bookmarks, BookInfo appendix page, CJK text rendering.
 - **Per-book backend selection** in the UI: automatic mode, the self-developed
   native engine, or the Windows Pdg2Pic program under Wine. The selected
   backend is persisted with the job and shown in its status.
 - **Automatic fallback** to the Wine wrapper for payload or encryption
-  variants the native engine does not support. Observed V2 02/03/04/05/11/AA/AB JPEG,
-  DjVu and bitonal multilayer containers are decoded natively (see `docs/FORMAT.md`).
-- **Optional OCR text layer on every conversion backend** (Tesseract,
-  `chi_sim` + `eng`): per-book checkbox or `PDG2PDF_OCR=1`; adds selectable,
-  searchable hidden text. Native pages are OCR'd during conversion; Pdg2Pic
-  and existing PDFs are rendered and overlaid afterward, preserving their
+  variants the native engine does not support. Native V2 decoding covers the
+  observed 02/11/AA bitonal pages (including JPEG overlays), 03/04 JPEG,
+  05 DjVu, AA JPEG, and AB JPEG/DjVu containers (see `docs/FORMAT.md`).
+- **Optional OCR text layer for every user-selectable backend** (Tesseract,
+  `chi_sim` + `eng`): the per-book checkbox adds selectable, searchable hidden
+  text. Native conversions and the native CLI also honor `PDG2PDF_OCR=1`.
+  Native pages are OCR'd during conversion; Pdg2Pic output and existing PDFs
+  on the auto/Wine path are rendered and overlaid afterward, preserving their
   original image streams and bookmarks. Slower — roughly 5–15 s per page.
 - Self-hosted single container; jobs are queued one at a time and survive
   restarts.
@@ -51,10 +53,11 @@ Backends (`PDG2PDF_CONVERTER` sets the server-wide default, initially `auto`):
 The upload form's **Backend** selector overrides the default per book with
 `auto`, `native`, or `wine_pdg2pic`. **Server default** preserves the
 configured backend (including `echo` during development). Native-only jobs
-fail instead of silently falling back. OCR can be enabled with every public
-backend: the native engine adds text during conversion, while Pdg2Pic output
-is post-processed with Poppler, Tesseract and pypdf. The API accepts the
-backend selection as a multipart form field, for example:
+fail instead of silently falling back. OCR can be enabled with every
+user-selectable backend: the native engine adds text during conversion, while
+Pdg2Pic output and existing PDFs on the auto/Wine path are post-processed with
+Poppler, Tesseract and pypdf. The API accepts the backend selection as a
+multipart form field, for example:
 
 ```bash
 curl -F 'file=@book.zip' -F 'backend=native' http://localhost:8000/api/jobs
@@ -113,15 +116,16 @@ docker compose up --build
 
 Notes:
 
-- Without `vendor/Pdg2Pic.exe` the image still builds and runs; observed
-  V2 02/03/04/05/11/AA/AB books convert natively. Only unsupported variants and payloads
-  need the Wine fallback and will fail clearly if the executable is absent.
+- Without `vendor/Pdg2Pic.exe` the image still builds and runs; the observed
+  native V2 combinations listed above convert without Wine. Only unsupported
+  variants and payloads need the Wine fallback and will fail clearly if the
+  executable is absent.
 - The archive password word list is bundled — nothing else to prepare.
 - Choose **Backend** per upload: automatic, native-only, or Windows Pdg2Pic.
   Pdg2Pic requires the BYOB executable described above.
-- Check **"OCR text layer"** with any backend when you want selectable or
-  searchable text. This also covers automatic Wine fallbacks; expect the
-  conversion to take much longer.
+- Check **"OCR text layer"** with any user-selectable backend when you want
+  selectable or searchable text. This also covers automatic Wine fallbacks;
+  expect the conversion to take much longer.
 
 ## Offline deployment (export / import)
 
@@ -167,24 +171,25 @@ Environment variables (set them in `docker-compose.yml` or via `-e`):
 |---|---|---|
 | `PDG2PDF_CONVERTER` | `auto` | Default backend: `auto`, `native`, `wine_pdg2pic`, `echo`; users can override per book except `echo`. |
 | `PDG2PIC_EXE` | `/srv/vendor/Pdg2Pic.exe` | Path to the deployer-provided binary (BYOB). |
-| `PDG2PDF_OCR` | off | Default OCR setting; the web UI checkbox decides per book. |
+| `PDG2PDF_OCR` | off | Enable OCR for native conversions and the native CLI when the per-book checkbox is not selected. Wine and echo do not read this variable. |
 | `PDG2PDF_PASSWORD_LIST` | bundled `wordlists/archive-passwords.txt` | One archive password per line, tried in order for encrypted archives. |
-| `PDG2PDF_DATA_DIR` | `./data` (volume) | Uploads, job state, results. |
+| `PDG2PDF_DATA_DIR` | `data/` under the project root; `/srv/data` in the image | Uploads, job state, results. Compose mounts the `pdg2pdf-data` volume at `/srv/data`. |
 | `PDG2PDF_MAX_UPLOAD_MB` | `2048` | Upload size limit. |
 | `PDG2PDF_MAX_EXTRACTED_MB` | `8192` | Maximum total expanded size of archive files. |
 | `PDG2PDF_MAX_ARCHIVE_FILES` | `20000` | Maximum number of files in one archive. |
-| `PDG2PDF_CONVERT_TIMEOUT` | `1800` | Per-book conversion timeout (seconds). |
+| `PDG2PDF_CONVERT_TIMEOUT` | `1800` | Wine/Pdg2Pic execution timeout (seconds). It does not limit native conversion, archive extraction, or OCR. |
 | `PDG2PDF_RETENTION_HOURS` | `24` | Uploaded archives, result PDFs and job records older than this are deleted automatically (`0` = keep forever). |
 
 ## Storage retention
 
-Uploaded archives, converted PDFs and job metadata live in the data volume
-(`pdg2pdf-data`) and would otherwise grow without bound. A built-in sweeper
-runs every 30 minutes and deletes a job's upload, result PDF and record once
-it finished more than `PDG2PDF_RETENTION_HOURS` ago (default **24 hours**;
-set `0` to keep everything). In-flight jobs are never touched, and leftover
-orphan files and expired working directories left by a crash are swept too.
-Temporary working directories are removed after each job regardless.
+Uploaded archives, converted PDFs and job metadata live under
+`PDG2PDF_DATA_DIR` (by default, Compose mounts `pdg2pdf-data` at `/srv/data`)
+and would otherwise grow without bound. A built-in sweeper runs every 30
+minutes and deletes a job's upload, result PDF and record once it finished more than
+`PDG2PDF_RETENTION_HOURS` ago (default **24 hours**; set `0` to keep
+everything). In-flight jobs are never touched, and leftover orphan files and
+expired working directories left by a crash are swept too. Temporary working
+directories are removed after each job regardless.
 
 ## The bundled word list
 
@@ -201,11 +206,11 @@ The default engine is a standard-library Python implementation written
 from our own format analysis (`docs/FORMAT.md`), with DjVuLibre used for DjVu
 rasterization:
 
-- Pages whose payloads are complete image formats (JPEG, PNG) are converted
-  directly. JPEGs are embedded byte-for-byte the way the reference tool does
-  (modulo the Adobe APP14 segment, which the reference adds or removes);
-  bitonal pages are re-encoded as CCITT G4 with our own T.6 encoder
-  (validated with an independent renderer).
+- Complete JPEG, PNG, bitonal TIFF and DjVu payloads are handled natively.
+  JPEGs are embedded byte-for-byte the way the reference tool does (modulo the
+  Adobe APP14 segment, which the reference adds or removes); bitonal pages are
+  re-encoded as CCITT G4 with our own T.6 encoder (validated with an
+  independent renderer).
 - Every page of a book is normalized to one width; bookmarks follow the
   reference rules (section first pages + body page numbers, `cov002` as back
   cover); `BookInfo.dat` becomes a searchable text page.
@@ -246,8 +251,8 @@ PDG2PDF_CONVERTER=echo uvicorn app.main:app --reload
 ```
 
 Tests use the Python standard library for unit coverage. Optional integration
-tests run when Poppler, Tesseract and/or pypdf are available (all are included
-in the Docker image) and are skipped when those tools are absent:
+tests run when Poppler, DjVuLibre, Tesseract and/or pypdf are available (all
+are included in the Docker image) and are skipped when those tools are absent:
 
 ```bash
 python3 -m unittest discover -s tests
@@ -278,16 +283,16 @@ The `driver/` directory also contains the recon tools (`windowdump`,
 
 ## Known limitations
 
-- V2 02/03/04/05/11/AA/AB JPEG, DjVu and bitonal multilayer books are supported
-  natively. Other
-  encryption families (including machine/account-bound 6x and DRM) and unseen
-  variants remain outside the native decoder and may require the BYOB wrapper.
+- Only the observed V2 combinations listed above are supported natively.
+  Other encryption families (including machine/account-bound 6x and DRM) and
+  unseen variants remain outside the native decoder and may require the BYOB
+  wrapper.
 - JPEG2000 payloads: not present in our calibration corpus; the engine raises
   `UnsupportedPayload` and the `auto` backend falls back.
 - OCR quality depends on Tesseract (`chi_sim`); weak on old prints and
   handwriting. Post-processing large Pdg2Pic PDFs is CPU-intensive because
   every page is rendered and recognized; blank pages may have no text layer.
-- Page width follows valid image density metadata, with a 300 DPI fallback
+- Page width follows supported image density metadata, with a 300 DPI fallback
   when density is missing or invalid. Unrecovered proprietary header fields
   may still affect scaling on uncommon variants (see `docs/FORMAT.md` §6).
 - One job runs at a time by design; scale by running more containers.
@@ -321,7 +326,8 @@ the container port private on trusted-only installations.
 - [x] CCITT G4 encoding for bitonal pages
 - [x] OCR text layer (Tesseract), per-book option
 - [x] End-to-end and differential testing
-- [x] Encrypted V2 02/03/04/05/11/AA/AB container decryption, bitonal layers and JPEG overlays
+- [x] Observed encrypted V2 02/03/04/05/11/AA/AB container combinations,
+      bitonal layers and JPEG overlays
       (implementation and format notes in `engine/pdgdeal.py`,
       `engine/pdgccitt.py`, and `docs/FORMAT.md`)
 - [x] Direct and V2 05 DjVu payload support through DjVuLibre
