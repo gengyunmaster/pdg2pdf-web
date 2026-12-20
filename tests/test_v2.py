@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from engine.pdfdoc import ImageLayer, Page, write_pdf  # noqa: E402
 from engine.pdgccitt import _decode_ccitt, _tea_decrypt, decrypt_v2_tea  # noqa: E402
 from engine.pdgdeal import (  # noqa: E402
-    _AA, _AUX, _deal_decrypt, _deal_encrypt, decrypt_aa_jpeg,
+    _AA, _AUX, _FIXED, _deal_decrypt, _deal_encrypt, _deal_schedules,
+    decrypt_aa_jpeg, decrypt_ab_payload,
 )
 from scripts.pdfimg import extract_images  # noqa: E402
 
@@ -45,6 +46,23 @@ class DealTest(unittest.TestCase):
             encrypted[position:position + 16] = block
         container = bytes(header + encrypted)
         self.assertEqual(decrypt_aa_jpeg(container), plaintext)
+    def test_generic_deal_schedule_matches_aa(self):
+        self.assertEqual(_deal_schedules(_FIXED), _AA)
+
+    def test_ab_width_height_key_and_auxiliary_layer(self):
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0C:0x1C] = bytes.fromhex(
+            "80004aab26055803180000008c000000")
+        header[0x38], header[0x39] = 2, 0x86
+        struct.pack_into("<II", header, 0x18, 140, 544)
+        ciphertext = bytes.fromhex("10d2987d9747935085b88c345886a719")
+        payload = ciphertext + bytes(544 - len(ciphertext))
+        decrypted = decrypt_ab_payload(bytes(header) + payload)
+        self.assertEqual(
+            decrypted[:16],
+            bytes.fromhex("ffd8ffe000104a464946000101000001"),
+        )
 
 
 class BitonalTest(unittest.TestCase):

@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import struct
 import zlib
+from functools import lru_cache
 
 _MASK = 0xFFFFFFFF
 _DATA = zlib.decompress(base64.b64decode(
@@ -36,6 +37,22 @@ _DATA = zlib.decompress(base64.b64decode(
     "NYnsFbHkRlOqPRwWK/LQzPNq8dgylMdNb5EjMrrNZDP76ArHMyhuu/uulh1t0e49nY7ZNQ8c7+BKZKQojHsQtrIOdLal/wWH"
     "/T/f"
 ))
+_KEY_DATA = zlib.decompress(base64.b64decode(
+    "eNpl1UGS6ygQBFDAqBt5hW9AOLzQUvc/3bwqPDET/3dHOkkVpRRFIZVSyiz5t/AqpdKVrHRdZYgDXpgWB0zXJaHcJRMXpitd"
+    "6UqLy70BL0yLA6bd341nSQN+gz7pkz7pk584YH7iQxwwfa54wLvkg/Eb9Emf9EmLy70B8xOXewOmz/Vdeul+e6wiBzTuPcNR"
+    "lkmCR+p0p7H4zErJO/ARqzaxyjvw0aMaxZw1xcF8eeJTHKLkYfjxG/+fso1p3DFhzod3hw9vutNY3L07jw/vDh/etLwDH1jc"
+    "nA/vDubLE+dN41hgy+0t5fkVDQY8WxYnhrkDz5jWaHBxiEd3uDRzF59RqkbDgGeL209TZ+7iMzqp0SAun1aglu3EL4r5oGHA"
+    "85HFHeJDfIgP8SE+xIe4fH4w4AnlQcOAJ4jL5wfi8mkQl5+dXcpu+vJt/J5buXf62NXxBBPPeNIm3sTxbMe3fI9vGeKJf+DX"
+    "+Ad+dzU98cQzVtbEmzieeGX71TxE++D0bKcb39FS0hffG9948V18b3y3aLkGD3MbPIx/4Nf4B9yf7+J74xsvvovvjW+8/6JQ"
+    "UYa5z0H0enbW3Ec7ni7Oar3FFuCK673fHtPPC79m34XDL/xyfcqb5r3wS96UN/ELv+5v3WecEpjR7TCjayEiC8zjP/nTgPnT"
+    "aT39TP6TvyFg/rSYPP6T/+RPA+ZPl2/vl28PxuLH7oAyjn0goulLxVA6hnJgiJR4W1WDs5Y8/2e8A+SeR9y2iZsn94Qq94Qq"
+    "9zzygLURJiaOmNwx8G/88zSO6KGKgb84PjBEQ57RoHL5N/6Nf+Pf+Is3cfPk8hfHwF+87RP+vwrs7RjZEDMrEtt/RRsYX3Vv"
+    "xxXbYnzVfTz+W8E+JiOOi3GsSH6T3+Q3+fSksfH1V8X39o9oA+PYgWi3K9rO+Dr29l/RBsbX8WfF+Ha+ID8rKL/Jb/KbfJov"
+    "yKe/r/9dhJUfoPiIxaWRH5fxXX6MLtfiW3bl92zgkY+/8tTI7yOP74ojbEzn0q5conzX6EVj+X1k+Va+RAYeb/pN44FHlvbK"
+    "Eg883vSbxgOPXH4skR+W3+UDjUeW5soSyXeNftNYvmfSmfH3L/0De78/DQ=="
+))
+_FIXED = bytes.fromhex("08028200080222013850800008029200")
+_MASTER = bytes.fromhex("0123456789abcdef")
 
 
 def _schedules(data: bytes) -> tuple[tuple[int, ...], ...]:
@@ -49,6 +66,11 @@ _sp_values = struct.unpack_from("<512I", _DATA)
 _SP = tuple(_sp_values[i:i + 64] for i in range(0, 512, 64))
 _AUX = _schedules(_DATA[2048:2816])
 _AA = _schedules(_DATA[2816:3584])
+_KEY_TABLES = tuple(
+    struct.unpack_from("<64I", _KEY_DATA, index * 0x100)
+    for index in range(8)
+)
+_KEY_ROT = _KEY_DATA[2048:2064]
 
 
 def _ror(value: int, count: int) -> int:
@@ -91,8 +113,76 @@ def _des_encrypt(block: bytes, schedule: tuple[int, ...]) -> bytes:
     return struct.pack("<II", left, right)
 
 
+def _des_key_schedule(raw: bytes) -> tuple[int, ...]:
+    if len(raw) != 8:
+        raise ValueError("DES key must be 8 bytes")
+    d, a = struct.unpack("<II", raw)
+    change = ((a >> 4) ^ d) & 0x0F0F0F0F
+    d ^= change
+    a ^= (change << 4) & 0xFFFFFFFF
+    change = ((d >> 4) ^ a) & 0x01010101
+    a ^= change
+    d ^= (change << 4) & 0xFFFFFFFF
+    values = [d, a]
+    for index, value in enumerate(values):
+        change = ((value >> 9) ^ value) & 0x550055
+        value ^= change
+        value ^= (change << 9) & 0xFFFFFFFF
+        change = ((value >> 18) ^ value) & 0x3333
+        value ^= change
+        value ^= (change << 18) & 0xFFFFFFFF
+        values[index] = value
+    d, a = values
+    change = ((a >> 16) ^ a) & 0xFF
+    a ^= change
+    a ^= (change << 16) & 0xFFFFFFFF
+    d &= 0x0FFFFFFF
+    a &= 0x0FFFFFFF
+    output = []
+    for round_index in range(16):
+        shift = 2 if _KEY_ROT[round_index] else 1
+        d = ((d >> shift) | (d << (28 - shift))) & 0xFFFFFFFF
+        a = ((a >> shift) | (a << (28 - shift))) & 0xFFFFFFFF
+        first = _KEY_TABLES[0][d & 0x3F]
+        first |= _KEY_TABLES[1][((d >> 8) & 0xFF) >> 1 & 0x3F]
+        index = ((d >> 16) & 0x1D) | ((d >> 17) & 0x20) | ((d >> 22) & 2)
+        first |= _KEY_TABLES[2][index]
+        index = ((d >> 2) & 0x30) | (((d >> 8) & 0xFF) >> 7) | ((d >> 24) & 0x0E)
+        first |= _KEY_TABLES[3][index]
+        second = _KEY_TABLES[4][a & 0x3F]
+        index = ((a >> 8) & 0x3D) | ((a >> 14) & 2)
+        second |= _KEY_TABLES[5][index]
+        second |= _KEY_TABLES[6][(a >> 16) & 0x3F]
+        index = ((a >> 6) & 2) | ((a >> 18) & 0x30) | ((a >> 24) & 0x0D)
+        second |= _KEY_TABLES[7][index]
+        output.extend((
+            (first & 0xFFFF) | ((second & 0xFFFF) << 16),
+            (second & 0xFFFF0000) | (first >> 16),
+        ))
+    return tuple(output)
+
+
 def _xor(a: bytes, b: bytes) -> bytes:
     return bytes(x ^ y for x, y in zip(a, b))
+
+
+@lru_cache(maxsize=64)
+def _deal_schedules(raw: bytes) -> tuple[tuple[int, ...], ...]:
+    if len(raw) != 16:
+        raise ValueError("DEAL-128 key must be 16 bytes")
+    master = _des_key_schedule(_MASTER)
+    temporary = raw[:8]
+    schedules = []
+    steps = ((8, 0), (0, 0x80), (8, 0x40), (0, 0x20), (8, 0x10))
+    for index in range(6):
+        temporary = _des_encrypt(temporary, master)
+        schedules.append(_des_key_schedule(temporary))
+        if index < 5:
+            offset, flag = steps[index]
+            part = bytearray(raw[offset:offset + 8])
+            part[0] ^= flag
+            temporary = _xor(temporary, part)
+    return tuple(schedules)
 
 
 def _deal_decrypt(block: bytes, schedules: tuple[tuple[int, ...], ...]) -> bytes:
@@ -147,4 +237,38 @@ def decrypt_aa_jpeg(data: bytes) -> bytes:
     payload = decrypt_aa_payload(data)
     if not payload.startswith(b"\xff\xd8\xff"):
         raise ValueError("AA PDG decryption did not produce a JPEG")
+    return payload
+
+
+def decrypt_ab_payload(data: bytes) -> bytes:
+    if len(data) < 140 or not data.startswith(b"HH") or data[0x0F] != 0xAB:
+        raise ValueError("not an AB PDG container")
+    offset, length = struct.unpack_from("<II", data, 0x18)
+    if offset < 140 or length < 544 or offset + length > len(data):
+        raise ValueError("invalid AB PDG payload bounds")
+    auxiliary = data[0x38] != 0
+    if auxiliary and data[0x39] != 0x86:
+        raise ValueError("unsupported AB auxiliary encryption")
+    width, height = struct.unpack_from("<HH", data, 0x10)
+    if auxiliary:
+        width -= 49
+    if width <= 0:
+        raise ValueError("invalid corrected AB width")
+    header = bytearray(data[:140])
+    struct.pack_into("<HH", header, 0x10, height, width)
+    raw_key = _xor(header[0x0C:0x1C], _FIXED)
+    schedules = _deal_schedules(raw_key)
+    payload = bytearray(data[offset:offset + length])
+    for position in range(0, 544, 32):
+        block = bytes(payload[position:position + 16])
+        if auxiliary:
+            block = _deal_decrypt(block, _AUX)
+        payload[position:position + 16] = _deal_decrypt(block, schedules)
+    return bytes(payload)
+
+
+def decrypt_ab_jpeg(data: bytes) -> bytes:
+    payload = decrypt_ab_payload(data)
+    if not payload.startswith(b"\xff\xd8\xff"):
+        raise ValueError("AB PDG decryption did not produce a JPEG")
     return payload

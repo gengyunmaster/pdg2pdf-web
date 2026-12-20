@@ -113,6 +113,12 @@ def _load_page(path: Path) -> Page:
                 data = decrypt_v2_tea(data)
             except ValueError as exc:
                 raise UnsupportedPayload(path, "v2-tea") from exc
+        elif data[0x0F] == 0xAB:
+            from .pdgdeal import decrypt_ab_payload
+            try:
+                data = decrypt_ab_payload(data)
+            except ValueError as exc:
+                raise UnsupportedPayload(path, "ab-payload") from exc
         else:
             from .pdgdeal import decrypt_aa_jpeg, is_aa_jpeg
             if not is_aa_jpeg(data):
@@ -167,7 +173,9 @@ def book_supported(src_dir: Path) -> bool:
         if not is_aa_jpeg(header) and not is_v2_bitonal(header):
             if (len(header) >= 140
                     and ((header[0x0E] == 0x4A and header[0x0F] in (0x03, 0x04))
-                         or (header[0x0E] == 0x44 and header[0x0F] == 0x05))):
+                         or (header[0x0E] == 0x44 and header[0x0F] == 0x05)
+                         or (header[0x0E] in (0x44, 0x4A)
+                             and header[0x0F] == 0xAB))):
                 continue
             return False
     return True
