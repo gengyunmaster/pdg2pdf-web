@@ -1,6 +1,6 @@
 """Engine orchestration: a folder of PDG pages -> one PDF.
 
-JPEG, PNG, and observed V2 02/AA payloads are handled natively. Other
+JPEG, PNG, and observed V2 02/03/04/AA payloads are handled natively. Other
 containers and text-type books raise UnsupportedPayload for fallback.
 """
 from __future__ import annotations
@@ -84,13 +84,20 @@ def _load_page(path: Path) -> Page:
                 return _v2_bitonal_page(data)
             except ValueError as exc:
                 raise UnsupportedPayload(path, "v2-bitonal") from exc
-        from .pdgdeal import decrypt_aa_jpeg, is_aa_jpeg
-        if not is_aa_jpeg(data):
-            raise UnsupportedPayload(path, "encrypted-v2")
-        try:
-            data = decrypt_aa_jpeg(data)
-        except ValueError as exc:
-            raise UnsupportedPayload(path, "aa-jpeg") from exc
+        if data[0x0F] in (0x03, 0x04, 0x05):
+            from .pdgccitt import decrypt_v2_tea
+            try:
+                data = decrypt_v2_tea(data)
+            except ValueError as exc:
+                raise UnsupportedPayload(path, "v2-tea") from exc
+        else:
+            from .pdgdeal import decrypt_aa_jpeg, is_aa_jpeg
+            if not is_aa_jpeg(data):
+                raise UnsupportedPayload(path, "encrypted-v2")
+            try:
+                data = decrypt_aa_jpeg(data)
+            except ValueError as exc:
+                raise UnsupportedPayload(path, "aa-jpeg") from exc
     kind = sniff(data[:16])
     if kind == "jpeg":
         return _jpeg_page(data)
@@ -119,7 +126,7 @@ def _normalize_width(pages: list[Page]) -> None:
 
 
 def book_supported(src_dir: Path) -> bool:
-    """True when all pages are supported JPEG, PNG, or V2 02/AA payloads."""
+    """True for supported image and observed V2 02/03/04/AA payloads."""
     pages = list_pages(src_dir)
     if not pages:
         return False
@@ -131,6 +138,9 @@ def book_supported(src_dir: Path) -> bool:
         from .pdgdeal import is_aa_jpeg
         from .pdgccitt import is_v2_bitonal
         if not is_aa_jpeg(header) and not is_v2_bitonal(header):
+            if (len(header) >= 140 and header[0x0E] == 0x4A
+                    and header[0x0F] in (0x03, 0x04)):
+                continue
             return False
     return True
 

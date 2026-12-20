@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from engine.pdfdoc import ImageLayer, Page, write_pdf  # noqa: E402
-from engine.pdgccitt import _decode_ccitt, _tea_decrypt  # noqa: E402
+from engine.pdgccitt import _decode_ccitt, _tea_decrypt, decrypt_v2_tea  # noqa: E402
 from engine.pdgdeal import (  # noqa: E402
     _AA, _AUX, _deal_decrypt, _deal_encrypt, decrypt_aa_jpeg,
 )
@@ -56,6 +56,19 @@ class BitonalTest(unittest.TestCase):
             "2f2900000000000000000000000000000000"
         )
         self.assertEqual(_tea_decrypt(ciphertext, key_data), plaintext)
+
+    def test_v2_03_domain_key_decrypts_jpeg(self):
+        key_data = b"SUPER STAR SSREADER".ljust(48, b"\x00")
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0F] = 0x03
+        struct.pack_into("<II", header, 0x18, 140, 16)
+        header[0x40:0x70] = key_data
+        ciphertext = bytes.fromhex("6d94d424ec32079e55e0e4cb4961b900")
+        self.assertEqual(
+            decrypt_v2_tea(bytes(header) + ciphertext),
+            bytes.fromhex("ffd8ffe000104a464946000101000001"),
+        )
 
     def test_blank_ccitt_rows(self):
         self.assertEqual(_decode_ccitt(b"\xff\xff", 8, 8), b"\xff" * 8)

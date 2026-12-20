@@ -20,7 +20,7 @@ Linux Docker container; users only need a browser.
   native engine, or the Windows Pdg2Pic program under Wine. The selected
   backend is persisted with the job and shown in its status.
 - **Automatic fallback** to the Wine wrapper for payload or encryption
-  variants the native engine does not support. Observed V2 02/AA JPEG and
+  variants the native engine does not support. Observed V2 02/03/04/AA JPEG and
   bitonal multilayer containers are decoded natively (see `docs/FORMAT.md`).
 - **Optional OCR text layer on every conversion backend** (Tesseract,
   `chi_sim` + `eng`): per-book checkbox or `PDG2PDF_OCR=1`; adds selectable,
@@ -73,7 +73,7 @@ engine/         self-developed engine (spec in docs/FORMAT.md)
   pdgspec.py      payload sniffing, reading order, bookmark rules
   imgdec.py       PNG decoding (gray/RGB/1-bit/palette), JPEG info
   pdgdeal.py      fixed-key AA DEAL decoding
-  pdgccitt.py     V2 02/AA bitonal and multilayer decoding
+  pdgccitt.py     V2 TEA decryption and 02/AA bitonal/multilayer decoding
   ccitt.py        CCITT T.6 (G4) encoder + decoder
   pdfdoc.py       minimal PDF writer (images, text pages, outlines)
   ocr.py          Tesseract hidden-text layer
@@ -113,7 +113,7 @@ docker compose up --build
 Notes:
 
 - Without `vendor/Pdg2Pic.exe` the image still builds and runs; observed
-  V2 02/AA books convert natively. Only unsupported variants and payloads
+  V2 02/03/04/AA books convert natively. Only unsupported variants and payloads
   need the Wine fallback and will fail clearly if the executable is absent.
 - The archive password word list is bundled — nothing else to prepare.
 - Choose **Backend** per upload: automatic, native-only, or Windows Pdg2Pic.
@@ -274,7 +274,7 @@ The `driver/` directory also contains the recon tools (`windowdump`,
 
 ## Known limitations
 
-- V2 02 and AA JPEG/bitonal multilayer books are supported natively. Other
+- V2 02/03/04 and AA JPEG/bitonal multilayer books are supported natively. Other
   encryption families (including machine/account-bound 6x and DRM) and unseen
   variants remain outside the native decoder and may require the BYOB wrapper.
 - DjVu / JPEG2000 payloads: not present in our calibration corpus; the
@@ -316,7 +316,7 @@ the container port private on trusted-only installations.
 - [x] CCITT G4 encoding for bitonal pages
 - [x] OCR text layer (Tesseract), per-book option
 - [x] End-to-end and differential testing
-- [x] Encrypted V2 02/AA container decryption, bitonal layers and JPEG overlays
+- [x] Encrypted V2 02/03/04/AA container decryption, bitonal layers and JPEG overlays
       (implementation and format notes in `engine/pdgdeal.py`,
       `engine/pdgccitt.py`, and `docs/FORMAT.md`)
 - [ ] DjVu / JPEG2000 payload support (needs sample books)

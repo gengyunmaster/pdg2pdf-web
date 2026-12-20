@@ -1,4 +1,4 @@
-"""V2 bitonal containers: TEA preprocessing and CCITT row decoding."""
+"""V2 TEA preprocessing and bitonal container decoding."""
 from __future__ import annotations
 
 import struct
@@ -31,8 +31,19 @@ def is_v2_bitonal(data: bytes) -> bool:
             and data[0x14] == 1 and data[0x0F] in (0x02, 0xAA))
 
 
-def _tea_decrypt(payload: bytes, key_data: bytes) -> bytes:
-    key = struct.unpack("<4I", md5(key_data).digest())
+_TEA_DOMAINS = {
+    0x02: b"",
+    0x03: b"SUPERSTA",
+    0x04: b"SSREADER",
+    0x05: b"e#fgF%3*",
+}
+
+
+def _tea_decrypt(payload: bytes, key_data: bytes, domain: bytes = b"") -> bytes:
+    digest = bytearray(md5(key_data).digest())
+    for index, value in enumerate(domain):
+        digest[index] ^= value
+    key = struct.unpack("<4I", digest)
     output = bytearray(payload)
 
     def mix(value: int, a: int, b: int, total: int) -> int:
@@ -50,6 +61,16 @@ def _tea_decrypt(payload: bytes, key_data: bytes) -> bytes:
             total = (total - 0x9E3779B9) & 0xFFFFFFFF
         struct.pack_into("<4I", output, offset, *words)
     return bytes(output)
+
+
+def decrypt_v2_tea(data: bytes) -> bytes:
+    if len(data) < 140 or not data.startswith(b"HH") or data[0x0F] not in _TEA_DOMAINS:
+        raise ValueError("not a supported V2 TEA container")
+    offset, length = struct.unpack_from("<II", data, 0x18)
+    if offset < 140 or offset + length > len(data):
+        raise ValueError("invalid V2 TEA payload bounds")
+    return _tea_decrypt(
+        data[offset:offset + length], data[0x40:0x70], _TEA_DOMAINS[data[0x0F]])
 
 
 def _run(reader, color: int) -> int:

@@ -115,6 +115,13 @@ left unchanged. A header marked with auxiliary type `0x86` requires an
 additional fixed-key DEAL pass before the AA pass and a 49-pixel width
 correction. JPEG data after the encrypted prefix remains byte-for-byte intact.
 
+### 03/04 JPEG payloads
+
+The 03 and 04 variants use the same block transform as 02, but XOR the first
+eight bytes of the MD5 digest with a variant-specific constant before creating
+the four key words. The recovered payload is a complete JPEG stream, so it can
+be embedded without pixel recompression.
+
 ### 02 bitonal payloads
 
 The 02 bitonal variant derives a 128-bit key from MD5 of the 48-byte KeyData
