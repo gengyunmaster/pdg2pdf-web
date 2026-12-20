@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from engine.pdfdoc import ImageLayer, Page, write_pdf  # noqa: E402
 from engine.pdgccitt import (  # noqa: E402
-    _decode_ccitt, _tea_decrypt, _v2_11_offsets, decrypt_v2_11,
-    decrypt_v2_tea,
+    _decode_ccitt, _tea_decrypt, _v2_11_offsets, decode_v2_bitonal,
+    decrypt_v2_11, decrypt_v2_tea,
 )
 from engine.pdgdeal import (  # noqa: E402
     _AA, _AUX, _FIXED, _deal_decrypt, _deal_encrypt, _deal_schedules,
@@ -143,6 +143,19 @@ class BitonalTest(unittest.TestCase):
         expected[46] = payload[63] ^ payload[82]
         expected[63] = payload[65] ^ payload[46]
         self.assertEqual(decrypt_v2_11(bytes(header) + payload), bytes(expected))
+
+    def test_v2_11_decodes_bitonal_container(self):
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0F], header[0x14] = 0x11, 1
+        struct.pack_into("<HH", header, 0x10, 8, 8)
+        struct.pack_into("<II", header, 0x18, 140, 512)
+        payload = bytearray(b"\xff" * 512)
+        payload[282] = payload[314] = 0
+        decoded = decode_v2_bitonal(bytes(header) + payload)
+        self.assertEqual((decoded.width, decoded.height), (8, 8))
+        self.assertEqual(decoded.pixels, b"\xff" * 8)
+        self.assertEqual(decoded.layers, [])
 
     def test_v2_11_rejects_short_payload(self):
         header = bytearray(140)
