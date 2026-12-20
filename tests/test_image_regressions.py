@@ -166,6 +166,18 @@ class G4RegressionTest(unittest.TestCase):
                 for row in range(4):
                     expected[row * stride + stride - 1] &= mask
                 self.assertEqual(decoded, bytes(expected))
+    def test_extended_makeup_roundtrip_for_solid_rows(self):
+        for width in (1792, 1793, 1856, 2240, 2242, 2560, 2562, 2624, 3000, 5120):
+            for value in (0x00, 0xFF):
+                with self.subTest(width=width, value=value):
+                    stride = (width + 7) // 8
+                    pixels = bytes([value]) * stride
+                    decoded = decode_g4(encode_g4(pixels, width, 1), width, 1)
+                    padding = stride * 8 - width
+                    if padding:
+                        mask = (0xFF << padding) & 0xFF
+                        pixels = pixels[:-1] + bytes([pixels[-1] & mask])
+                    self.assertEqual(decoded, pixels)
 
 
 if __name__ == "__main__":

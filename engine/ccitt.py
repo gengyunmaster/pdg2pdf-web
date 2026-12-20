@@ -125,7 +125,7 @@ def _run_codes(run: int, white: bool) -> list[tuple[int, int]]:
     makeup = WHITE_MAKEUP if white else BLACK_MAKEUP
     out = []
     while run >= 1792:
-        chunk = min(run, 2560)
+        chunk = min(run - run % 64, 2560)
         out.append(EXT[(chunk - 1792) // 64])
         run -= chunk
     if run >= 64:
