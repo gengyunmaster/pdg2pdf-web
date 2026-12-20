@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import pickle
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Iterable
@@ -19,6 +20,8 @@ class Page:
     decode_parms: str | None = None
     extra_content: bytes | None = None
     layers: list["ImageLayer"] | None = None
+    _spool: str | None = None
+    _spool_cjk: bool = False
 
 
 @dataclass
@@ -78,6 +81,17 @@ def _page_height(page: PdfPage) -> float:
     if isinstance(page, (TextPage, ContentPage)):
         return page.height_pt
     return page.height_px * 72.0 / page.dpi
+
+
+def _materialize_page(page: PdfPage) -> PdfPage:
+    if not isinstance(page, Page) or page._spool is None:
+        return page
+    with open(page._spool, "rb") as source:
+        loaded = pickle.load(source)
+    if not isinstance(loaded, Page):
+        raise ValueError("invalid spooled PDF page")
+    loaded.dpi = page.dpi
+    return loaded
 
 
 class _PdfWriter:
@@ -232,12 +246,14 @@ def write_pdf_to(
     pages_id = writer.reserve()
     needs_cjk = any(
         isinstance(page, (TextPage, ContentPage)) or page.extra_content
+        or (isinstance(page, Page) and page._spool_cjk)
         for page in pages
     )
     cjk_font_id = _add_cjk_font(writer) if needs_cjk else None
 
     page_ids = []
     for page in pages:
+        page = _materialize_page(page)
         if isinstance(page, (TextPage, ContentPage)):
             content = _text_stream(page) if isinstance(page, TextPage) else page.content
             content_id = writer.add(

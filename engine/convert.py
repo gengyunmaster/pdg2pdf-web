@@ -6,15 +6,20 @@ for fallback.
 """
 from __future__ import annotations
 
+import copy
 import os
+import pickle
 import struct
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 
 from .imgdec import UnsupportedImage, jpeg_details, png_decode, tiff_decode
 from .pdfdoc import ImageLayer, OutlineEntry, Page, TextPage, write_pdf_file
 from .pdgspec import default_bookmarks, list_pages, sniff, sniff_file
+
+SPOOL_THRESHOLD = 256 * 1024 * 1024
 
 
 class UnsupportedPayload(Exception):
@@ -204,37 +209,50 @@ def convert_book(src_dir: Path, out_pdf: Path,
     pages_src = list_pages(src_dir)
     if not pages_src:
         raise UnsupportedPayload(src_dir, None)
-    pages: list[Page] = []
-    for p in pages_src:
-        pg = _load_page(p)
-        if ocr:
-            from .ocr import ocr_page  # noqa: PLC0415
-            layer = ocr_page(pg)
-            if layer:
-                pg.extra_content = layer
-        pages.append(pg)
-    _normalize_width(pages)
-    info = _bookinfo_lines(src_dir)
-    if info and pages:
-        pages.append(TextPage(info, width_pt=pages[0].width_px * 72.0 / pages[0].dpi,
-                              height_pt=pages[0].height_px * 72.0 / pages[0].dpi))
-    outlines = []
-    bc = None
-    for name in ("bookcontents.dat", "catalog.dat"):
-        cand = src_dir / name
-        if cand.exists():
-            bc = cand
-            break
-    if bc is not None:
-        from .pdgspec import parse_bookcontents  # noqa: PLC0415
-        outlines = parse_bookcontents(bc)
-    if not outlines:
-        outlines = [OutlineEntry(title, idx)
-                    for title, idx in
-                    default_bookmarks([p.name for p in pages_src])]
-    out_pdf.parent.mkdir(parents=True, exist_ok=True)
-    write_pdf_file(out_pdf, pages, outlines=outlines)
-    return len(pages)
+    spool = sum(path.stat().st_size for path in pages_src) >= SPOOL_THRESHOLD
+    with tempfile.TemporaryDirectory(prefix="pdg-spool-") as temp:
+        pages: list[Page] = []
+        for p in pages_src:
+            pg = _load_page(p)
+            if ocr:
+                from .ocr import ocr_page  # noqa: PLC0415
+                layer = ocr_page(pg)
+                if layer:
+                    pg.extra_content = layer
+            if spool:
+                spool_path = Path(temp) / f"{len(pages)}.page"
+                with spool_path.open("wb") as output:
+                    pickle.dump(pg, output, protocol=5)
+                metadata = copy.copy(pg)
+                metadata.stream = b""
+                metadata.layers = None
+                metadata.extra_content = None
+                metadata._spool = str(spool_path)
+                metadata._spool_cjk = bool(pg.extra_content)
+                pg = metadata
+            pages.append(pg)
+        _normalize_width(pages)
+        info = _bookinfo_lines(src_dir)
+        if info and pages:
+            pages.append(TextPage(info, width_pt=pages[0].width_px * 72.0 / pages[0].dpi,
+                                  height_pt=pages[0].height_px * 72.0 / pages[0].dpi))
+        outlines = []
+        bc = None
+        for name in ("bookcontents.dat", "catalog.dat"):
+            cand = src_dir / name
+            if cand.exists():
+                bc = cand
+                break
+        if bc is not None:
+            from .pdgspec import parse_bookcontents  # noqa: PLC0415
+            outlines = parse_bookcontents(bc)
+        if not outlines:
+            outlines = [OutlineEntry(title, idx)
+                        for title, idx in
+                        default_bookmarks([p.name for p in pages_src])]
+        out_pdf.parent.mkdir(parents=True, exist_ok=True)
+        write_pdf_file(out_pdf, pages, outlines=outlines)
+        return len(pages)
 
 
 def main(argv: list[str]) -> int:

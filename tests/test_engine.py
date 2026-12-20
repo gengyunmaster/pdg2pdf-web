@@ -10,6 +10,7 @@ import unittest
 import zlib
 import struct
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -120,6 +121,19 @@ class ConvertBookTest(unittest.TestCase):
             (d / "000003.pdg").write_bytes(b"PK\x03\x04" + b"\0" * 20)
             with self.assertRaises(UnsupportedPayload):
                 convert_book(d, d / "out2.pdf")
+    def test_spooled_conversion_is_byte_identical(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            book = root / "book"
+            book.mkdir()
+            (book / "000001.pdg").write_bytes(make_png(w=8, h=4))
+            (book / "000002.pdg").write_bytes(make_png(w=16, h=4))
+            regular = root / "regular.pdf"
+            spooled = root / "spooled.pdf"
+            convert_book(book, regular)
+            with mock.patch("engine.convert.SPOOL_THRESHOLD", 0):
+                convert_book(book, spooled)
+            self.assertEqual(spooled.read_bytes(), regular.read_bytes())
 
 
 if __name__ == "__main__":
