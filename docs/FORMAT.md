@@ -99,7 +99,7 @@ yet fully pinned down. It will be recovered by:
 3. validating the self-developed decoder against the reference outputs
    until byte-identical page images are produced.
 
-## 6b. V2 02/AA containers (recovered)
+## 6b. V2 containers (recovered)
 
 The container starts with `HH`. The original payload type is at `0x0E` and
 the encryption family is at `0x0F`. The base payload offset and length are
@@ -123,6 +123,15 @@ left unchanged. A header marked with auxiliary type `0x86` requires an
 additional fixed-key DEAL pass before the AA pass and a 49-pixel width
 correction. JPEG data after the encrypted prefix remains byte-for-byte intact.
 
+### AB payloads
+
+AB derives a per-book DEAL-128 key by XORing header bytes `0x0C:0x1C` with
+the fixed AA key. The dimensions are exchanged before key derivation. When
+auxiliary type `0x86` is present, 49 is subtracted from the original width
+before that exchange. The auxiliary layer is removed before the AB layer;
+the same 544-byte prefix coverage as AA applies. AB samples carry JPEG or
+DjVu payloads.
+
 ### 03/04/05 TEA payloads
 
 The 03, 04 and 05 variants use the same block transform as 02, but XOR the
@@ -144,6 +153,32 @@ stream uses standard T.4 run codes and T.6 mode codes, but its line state is
 not interchangeable with an ordinary PDF G4 stream: decoding starts with a
 black run and a zero-based reference array. Decoded pixels are therefore
 re-encoded with the project's validated G4 encoder.
+
+### 11 bitonal payloads
+
+The 11 variant applies two position-dependent byte substitutions before CCITT
+decoding. Their positions are derived from the width, height, base payload
+length and the unsigned 16-bit field at `0x5E`. All additions and multiplications
+below use unbounded integers until the final modulo operation:
+
+```text
+p = (width * height) mod 256
+h = ((length >> 8) * width) mod 256
+l = (length >> 8) mod 256
+u = (width | height) mod 256
+t = (width + height + length) mod 256
+d = (width - height) mod 256
+s = (p * (width mod 256) + seed) mod 256
+a = (250 + s + h*l + p*u - t*d) mod 512
+b = (250 + u*u + t*d*p - s*h) mod 512
+```
+
+Sort `a` and `b` into `low` and `high`. Equal positions leave the payload
+unchanged. Otherwise the stride is 19 when the positions differ by 17, or 17
+for every other distance. In the original payload, set `low` to
+`old[high] XOR old[high+stride]` and `high` to
+`old[low] XOR old[low+stride]`. Reads beyond the declared payload are rejected.
+The resulting stream uses the same black-first CCITT variant as 02.
 
 ### Multilayer pages
 

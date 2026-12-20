@@ -1,4 +1,4 @@
-"""DES/DEAL decoding for the fixed-key AA PDG payload variant."""
+"""DES/DEAL decoding for the fixed-key AA and derived-key AB PDG variants."""
 from __future__ import annotations
 
 import base64

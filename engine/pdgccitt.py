@@ -28,7 +28,7 @@ class BitonalPage:
 
 def is_v2_bitonal(data: bytes) -> bool:
     return (len(data) >= 140 and data[:2] == b"HH"
-            and data[0x14] == 1 and data[0x0F] in (0x02, 0xAA))
+            and data[0x14] == 1 and data[0x0F] in (0x02, 0x11, 0xAA))
 
 
 _TEA_DOMAINS = {
@@ -71,6 +71,43 @@ def decrypt_v2_tea(data: bytes) -> bytes:
         raise ValueError("invalid V2 TEA payload bounds")
     return _tea_decrypt(
         data[offset:offset + length], data[0x40:0x70], _TEA_DOMAINS[data[0x0F]])
+
+
+def _v2_11_offsets(width: int, height: int, length: int,
+                   seed: int) -> tuple[int, int]:
+    product = height * width & 0xFF
+    high_byte = (length >> 8) & 0xFF
+    scaled = (length >> 8) * width & 0xFF
+    union = (height | width) & 0xFF
+    combined = ((width + height + length) & 0xFF) * ((width - height) & 0xFF)
+    initial = (product * (width & 0xFF) + seed) & 0xFF
+    return (
+        (250 + initial + scaled * high_byte + product * union - combined) & 0x1FF,
+        (250 + union * union + combined * product - initial * scaled) & 0x1FF,
+    )
+
+
+def decrypt_v2_11(data: bytes) -> bytes:
+    if len(data) < 140 or not data.startswith(b"HH") or data[0x0F] != 0x11:
+        raise ValueError("not a V2 11 PDG container")
+    offset, length = struct.unpack_from("<II", data, 0x18)
+    if offset < 140 or offset + length > len(data):
+        raise ValueError("invalid V2 11 payload bounds")
+    width, height = struct.unpack_from("<HH", data, 0x10)
+    (seed,) = struct.unpack_from("<H", data, 0x5E)
+    first, second = _v2_11_offsets(width, height, length, seed)
+    payload = bytearray(data[offset:offset + length])
+    if first == second:
+        return bytes(payload)
+    if second > first:
+        first, second = second, first
+    step = 19 if first - second == 17 else 17
+    if first + step >= length:
+        raise ValueError("V2 11 recovery offsets exceed payload bounds")
+    original_second = payload[second]
+    payload[second] = payload[first] ^ payload[first + step]
+    payload[first] = original_second ^ payload[second + step]
+    return bytes(payload)
 
 
 def _run(reader, color: int) -> int:
@@ -176,6 +213,8 @@ def decode_v2_bitonal(data: bytes) -> BitonalPage:
         raise ValueError("invalid V2 bitonal bounds")
     if data[0x0F] == 0x02:
         payload = _tea_decrypt(data[offset:offset + length], data[0x40:0x70])
+    elif data[0x0F] == 0x11:
+        payload = decrypt_v2_11(data)
     else:
         payload = decrypt_aa_payload(data)
         if data[0x38] and data[0x39] == 0x86:

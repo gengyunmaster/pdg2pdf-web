@@ -11,7 +11,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from engine.pdfdoc import ImageLayer, Page, write_pdf  # noqa: E402
-from engine.pdgccitt import _decode_ccitt, _tea_decrypt, decrypt_v2_tea  # noqa: E402
+from engine.pdgccitt import (  # noqa: E402
+    _decode_ccitt, _tea_decrypt, _v2_11_offsets, decrypt_v2_11,
+    decrypt_v2_tea,
+)
 from engine.pdgdeal import (  # noqa: E402
     _AA, _AUX, _FIXED, _deal_decrypt, _deal_encrypt, _deal_schedules,
     decrypt_aa_jpeg, decrypt_ab_payload,
@@ -87,6 +90,68 @@ class BitonalTest(unittest.TestCase):
             decrypt_v2_tea(bytes(header) + ciphertext),
             bytes.fromhex("ffd8ffe000104a464946000101000001"),
         )
+
+    def test_v2_11_offsets(self):
+        cases = (
+            (64512, 0x1E76, (140, 302)),
+            (50176, 0x1E77, (141, 70)),
+            (55296, 0x1E77, (237, 430)),
+            (92160, 0x1E77, (237, 206)),
+            (116736, 0x1E77, (237, 142)),
+            (62464, 0x1E77, (397, 422)),
+            (92160, 0xC9, (63, 46)),
+        )
+        for length, seed, expected in cases:
+            with self.subTest(length=length, seed=seed):
+                self.assertEqual(_v2_11_offsets(2114, 3040, length, seed), expected)
+
+    def test_v2_11_recovers_only_two_bytes(self):
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0F] = 0x11
+        struct.pack_into("<HH", header, 0x10, 2114, 3040)
+        struct.pack_into("<II", header, 0x18, 140, 64512)
+        struct.pack_into("<H", header, 0x5E, 0x1E76)
+        payload = bytes(range(256)) * 252
+        expected = bytearray(payload)
+        expected[140] = payload[302] ^ payload[319]
+        expected[302] = payload[157] ^ payload[140]
+        self.assertEqual(decrypt_v2_11(bytes(header) + payload), bytes(expected))
+
+    def test_v2_11_reversed_offsets(self):
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0F] = 0x11
+        struct.pack_into("<HH", header, 0x10, 2114, 3040)
+        struct.pack_into("<II", header, 0x18, 140, 50176)
+        struct.pack_into("<H", header, 0x5E, 0x1E77)
+        payload = bytes(range(256)) * 196
+        expected = bytearray(payload)
+        expected[70] = payload[141] ^ payload[158]
+        expected[141] = payload[87] ^ payload[70]
+        self.assertEqual(decrypt_v2_11(bytes(header) + payload), bytes(expected))
+
+    def test_v2_11_close_offsets_use_wider_step(self):
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0F] = 0x11
+        struct.pack_into("<HH", header, 0x10, 2114, 3040)
+        struct.pack_into("<II", header, 0x18, 140, 92160)
+        struct.pack_into("<H", header, 0x5E, 0xC9)
+        payload = bytes(range(256)) * 360
+        expected = bytearray(payload)
+        expected[46] = payload[63] ^ payload[82]
+        expected[63] = payload[65] ^ payload[46]
+        self.assertEqual(decrypt_v2_11(bytes(header) + payload), bytes(expected))
+
+    def test_v2_11_rejects_short_payload(self):
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0F] = 0x11
+        struct.pack_into("<HH", header, 0x10, 2114, 3040)
+        struct.pack_into("<II", header, 0x18, 140, 16)
+        with self.assertRaisesRegex(ValueError, "recovery offsets"):
+            decrypt_v2_11(bytes(header) + bytes(16))
 
     def test_blank_ccitt_rows(self):
         self.assertEqual(_decode_ccitt(b"\xff\xff", 8, 8), b"\xff" * 8)

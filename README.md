@@ -20,7 +20,7 @@ Linux Docker container; users only need a browser.
   native engine, or the Windows Pdg2Pic program under Wine. The selected
   backend is persisted with the job and shown in its status.
 - **Automatic fallback** to the Wine wrapper for payload or encryption
-  variants the native engine does not support. Observed V2 02/03/04/05/AA JPEG,
+  variants the native engine does not support. Observed V2 02/03/04/05/11/AA/AB JPEG,
   DjVu and bitonal multilayer containers are decoded natively (see `docs/FORMAT.md`).
 - **Optional OCR text layer on every conversion backend** (Tesseract,
   `chi_sim` + `eng`): per-book checkbox or `PDG2PDF_OCR=1`; adds selectable,
@@ -72,8 +72,8 @@ app/workers/    converter backends (auto / native / wine_pdg2pic / echo)
 engine/         self-developed engine (spec in docs/FORMAT.md)
   pdgspec.py      payload sniffing, reading order, bookmark rules
   imgdec.py       PNG decoding (gray/RGB/1-bit/palette), JPEG info
-  pdgdeal.py      fixed-key AA DEAL decoding
-  pdgccitt.py     V2 TEA decryption and 02/AA bitonal/multilayer decoding
+  pdgdeal.py      fixed-key AA and derived-key AB DEAL decoding
+  pdgccitt.py     V2 TEA decryption and 02/11/AA bitonal/multilayer decoding
   ccitt.py        CCITT T.6 (G4) encoder + decoder
   djvu.py         DjVuLibre decoding and PNM normalization
   pdfdoc.py       minimal PDF writer (images, text pages, outlines)
@@ -114,7 +114,7 @@ docker compose up --build
 Notes:
 
 - Without `vendor/Pdg2Pic.exe` the image still builds and runs; observed
-  V2 02/03/04/05/AA books convert natively. Only unsupported variants and payloads
+  V2 02/03/04/05/11/AA/AB books convert natively. Only unsupported variants and payloads
   need the Wine fallback and will fail clearly if the executable is absent.
 - The archive password word list is bundled — nothing else to prepare.
 - Choose **Backend** per upload: automatic, native-only, or Windows Pdg2Pic.
@@ -210,17 +210,19 @@ rasterization:
   reference rules (section first pages + body page numbers, `cov002` as back
   cover); `BookInfo.dat` becomes a searchable text page.
 - V2 02 bitonal pages are decoded with the recovered MD5/TEA and CCITT
-  variant; AA pages use fixed-key DEAL, including the auxiliary 0x86 layer.
-  Multilayer pages preserve the CCITT base and place JPEG layers at their
-  original rectangles. Unsupported containers raise a fallback signal for
-  `auto` rather than producing a partial PDF.
+  variant; 11 uses its recovered two-byte payload restoration. AA pages use
+  fixed-key DEAL and AB pages derive a DEAL key from the header, including
+  the auxiliary 0x86 layer. Multilayer pages preserve the CCITT base and place
+  JPEG layers at their original rectangles. Unsupported containers raise a
+  fallback signal for `auto` rather than producing a partial PDF.
 
-Our 28-book calibration corpus is kept private. The differential harness
-checks page order, page boxes (with a 1 pt rounding tolerance), and every
-image stream in order. JPEG streams are normally byte-identical after APP14
-normalization. Intentional differences are reported rather than hidden: when
-the reference emits inverted or blank pages from valid source images, the
-native engine preserves the source pixels instead of reproducing that bug.
+The private calibration corpus currently contains 30 valid books. Native
+checks cover page counts, image streams and complete Poppler rendering.
+Reference-tool differential results are tracked separately from native
+validation. JPEG streams are normally byte-identical after APP14 normalization.
+Intentional differences are reported rather than hidden: when the reference
+emits inverted or blank pages from valid source images, the native engine
+preserves the source pixels instead of reproducing that bug.
 
 ## Wine wrapper backend (BYOB)
 
@@ -276,7 +278,7 @@ The `driver/` directory also contains the recon tools (`windowdump`,
 
 ## Known limitations
 
-- V2 02/03/04/05 and AA JPEG, DjVu and bitonal multilayer books are supported
+- V2 02/03/04/05/11/AA/AB JPEG, DjVu and bitonal multilayer books are supported
   natively. Other
   encryption families (including machine/account-bound 6x and DRM) and unseen
   variants remain outside the native decoder and may require the BYOB wrapper.
@@ -319,7 +321,7 @@ the container port private on trusted-only installations.
 - [x] CCITT G4 encoding for bitonal pages
 - [x] OCR text layer (Tesseract), per-book option
 - [x] End-to-end and differential testing
-- [x] Encrypted V2 02/03/04/05/AA container decryption, bitonal layers and JPEG overlays
+- [x] Encrypted V2 02/03/04/05/11/AA/AB container decryption, bitonal layers and JPEG overlays
       (implementation and format notes in `engine/pdgdeal.py`,
       `engine/pdgccitt.py`, and `docs/FORMAT.md`)
 - [x] Direct and V2 05 DjVu payload support through DjVuLibre
