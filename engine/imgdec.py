@@ -204,6 +204,104 @@ def _paeth(a: int, b: int, c: int) -> int:
     return b if pb <= pc else c
 
 
+def _tiff_ifd(data: bytes) -> tuple[str, dict[int, tuple]]:
+    if len(data) < 8:
+        raise UnsupportedImage("truncated TIFF header")
+    if data[:2] == b"II":
+        endian = "<"
+    elif data[:2] == b"MM":
+        endian = ">"
+    else:
+        raise UnsupportedImage("invalid TIFF byte order")
+    try:
+        if struct.unpack_from(endian + "H", data, 2)[0] != 42:
+            raise UnsupportedImage("unsupported TIFF header")
+        ifd = struct.unpack_from(endian + "I", data, 4)[0]
+        count = struct.unpack_from(endian + "H", data, ifd)[0]
+        tags = {}
+        sizes = {1: 1, 3: 2, 4: 4, 5: 8}
+        for index in range(count):
+            position = ifd + 2 + index * 12
+            tag, kind, items = struct.unpack_from(endian + "HHI", data, position)
+            if kind not in sizes:
+                continue
+            size = sizes[kind] * items
+            value_pos = position + 8
+            if size > 4:
+                value_pos = struct.unpack_from(endian + "I", data, value_pos)[0]
+            if value_pos + size > len(data):
+                raise UnsupportedImage("TIFF tag exceeds file bounds")
+            if kind == 5:
+                values = tuple(
+                    struct.unpack_from(endian + "II", data, value_pos + item * 8)
+                    for item in range(items)
+                )
+            else:
+                code = {1: "B", 3: "H", 4: "I"}[kind]
+                values = struct.unpack_from(endian + str(items) + code, data, value_pos)
+            tags[tag] = values
+        return endian, tags
+    except (IndexError, struct.error) as exc:
+        raise UnsupportedImage("truncated TIFF directory") from exc
+
+
+def tiff_decode(data: bytes) -> tuple[int, int, int, bytes]:
+    """Decode a single-page bitonal CCITT G4 TIFF into packed rows (0=black)."""
+    _endian, tags = _tiff_ifd(data)
+
+    def scalar(tag: int, default=None):
+        values = tags.get(tag)
+        return values[0] if values else default
+
+    width, height = scalar(256), scalar(257)
+    if not width or not height:
+        raise UnsupportedImage("TIFF has invalid dimensions")
+    if (scalar(258, 1), scalar(259), scalar(277, 1), scalar(284, 1)) != (1, 4, 1, 1):
+        raise UnsupportedImage("only bitonal CCITT G4 TIFF is supported")
+    if scalar(266, 1) != 1 or scalar(274, 1) != 1:
+        raise UnsupportedImage("unsupported TIFF bit order or orientation")
+    photometric = scalar(262, 0)
+    if photometric not in (0, 1):
+        raise UnsupportedImage("unsupported TIFF photometric interpretation")
+    offsets, counts = tags.get(273), tags.get(279)
+    rows_per_strip = scalar(278, height)
+    if not offsets or not counts or len(offsets) != len(counts) or not rows_per_strip:
+        raise UnsupportedImage("TIFF strip information is missing")
+    expected_strips = (height + rows_per_strip - 1) // rows_per_strip
+    if len(offsets) != expected_strips:
+        raise UnsupportedImage("TIFF strip count does not match image height")
+
+    dpi = 300
+    resolution = scalar(282)
+    unit = scalar(296, 2)
+    if resolution and resolution[1]:
+        value = resolution[0] / resolution[1]
+        candidate = round(value * (1 if unit == 2 else 2.54)) if unit in (2, 3) else 300
+        dpi = sane_dpi(candidate)
+
+    from .ccitt import decode_g4
+    stride = (width + 7) // 8
+    pixels = bytearray()
+    try:
+        for index, (offset, count) in enumerate(zip(offsets, counts)):
+            if offset + count > len(data):
+                raise UnsupportedImage("TIFF strip exceeds file bounds")
+            rows = min(rows_per_strip, height - index * rows_per_strip)
+            pixels += decode_g4(data[offset:offset + count], width, rows)
+    except ValueError as exc:
+        raise UnsupportedImage("invalid CCITT data in TIFF") from exc
+    if len(pixels) != stride * height:
+        raise UnsupportedImage("TIFF decoded to an invalid size")
+    if photometric == 0:
+        pixels = bytearray(value ^ 0xFF for value in pixels)
+    padding = stride * 8 - width
+    if padding:
+        keep = (0xFF << padding) & 0xFF
+        for row in range(height):
+            pixels[row * stride + stride - 1] &= keep
+    return width, height, dpi, bytes(pixels)
+
+
 def jpeg_details(data: bytes) -> tuple[int, int, int, int]:
     """Return (width, height, dpi, component_count) from a JPEG stream."""
     if not data.startswith(b"\xff\xd8"):

@@ -13,7 +13,7 @@ Linux Docker container; users only need a browser.
 - **Self-developed conversion engine by default** (`engine/`, pure Python
   standard library): PDG payload sniffing, reading-order sorting, JPEG
   pass-through (including grayscale JPEG), PNG decoding (gray/RGB/palette,
-  including low-bit-depth images), CCITT G4 bitonal encoding, uniform page
+  including low-bit-depth images), bitonal CCITT G4 TIFF decoding, CCITT G4 bitonal encoding, uniform page
   width, nested PDF bookmarks, BookInfo
   appendix page, CJK text rendering.
 - **Per-book backend selection** in the UI: automatic mode, the self-developed

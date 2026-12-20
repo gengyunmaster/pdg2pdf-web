@@ -106,6 +106,14 @@ the encryption family is at `0x0F`. The base payload offset and length are
 little-endian u32 values at `0x18` and `0x1C`; page dimensions are u16 values
 at `0x10` and `0x12`.
 
+### Bitonal TIFF payloads
+
+The native decoder reads the first TIFF directory and supports single-page,
+single-channel, 1-bit images compressed with CCITT G4. Each strip is decoded
+with a fresh reference row, the two photometric interpretations are normalized,
+and row padding is discarded before the page is encoded into PDF. Other TIFF
+compression schemes remain fallback cases.
+
 ### AA payloads
 
 AA uses a fixed-key, 128-bit-block DEAL construction with DES as its round

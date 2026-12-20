@@ -1,7 +1,7 @@
 """Engine orchestration: a folder of PDG pages -> one PDF.
 
-JPEG, PNG, and observed V2 02/03/04/AA payloads are handled natively. Other
-containers and text-type books raise UnsupportedPayload for fallback.
+JPEG, PNG, bitonal TIFF, and observed V2 02/03/04/AA payloads are handled
+natively. Other containers and text-type books raise UnsupportedPayload for fallback.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import sys
 import zlib
 from pathlib import Path
 
-from .imgdec import UnsupportedImage, jpeg_details, png_decode
+from .imgdec import UnsupportedImage, jpeg_details, png_decode, tiff_decode
 from .pdfdoc import ImageLayer, OutlineEntry, Page, TextPage, write_pdf_file
 from .pdgspec import default_bookmarks, list_pages, sniff, sniff_file
 
@@ -75,6 +75,15 @@ def _v2_bitonal_page(data: bytes) -> Page:
     return page
 
 
+def _tiff_page(data: bytes) -> Page:
+    from .ccitt import encode_g4
+    width, height, dpi, pixels = tiff_decode(data)
+    g4 = encode_g4(pixels, width, height)
+    parms = f"<< /K -1 /Columns {width} /Rows {height} /BlackIs1 true >>"
+    return Page(width, height, dpi, "/DeviceGray", 1, g4,
+                "/CCITTFaxDecode", decode_parms=parms)
+
+
 def _load_page(path: Path) -> Page:
     data = path.read_bytes()
     if data.startswith(b"HH"):
@@ -110,6 +119,8 @@ def _load_page(path: Path) -> Page:
             return Page(w, h, dpi, cs, 1, g4, "/CCITTFaxDecode",
                         decode_parms=parms)
         return Page(w, h, dpi, cs, bits, zlib.compress(raw), "/FlateDecode")
+    if kind == "tiff":
+        return _tiff_page(data)
     raise UnsupportedPayload(path, kind)
 
 
@@ -126,12 +137,12 @@ def _normalize_width(pages: list[Page]) -> None:
 
 
 def book_supported(src_dir: Path) -> bool:
-    """True for supported image and observed V2 02/03/04/AA payloads."""
+    """True for supported images and observed V2 02/03/04/AA payloads."""
     pages = list_pages(src_dir)
     if not pages:
         return False
     for page in pages:
-        if sniff_file(page) in ("jpeg", "png"):
+        if sniff_file(page) in ("jpeg", "png", "tiff"):
             continue
         with page.open("rb") as source:
             header = source.read(140)
