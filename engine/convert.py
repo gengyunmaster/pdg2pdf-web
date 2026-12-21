@@ -63,6 +63,22 @@ def _jpeg_page(data: bytes) -> Page:
                 _strip_app14(data), "/DCTDecode")
 
 
+def _v2_layers(data: bytes) -> list[ImageLayer]:
+    from .pdgccitt import _layers
+
+    return [
+        ImageLayer(_jpeg_page(layer.data), layer.x, layer.y,
+                   layer.width, layer.height)
+        for layer in _layers(data)
+    ]
+
+
+def _attach_v2_layers(page: Page, container: bytes | None) -> Page:
+    if container is not None and container[0x15]:
+        page.layers = _v2_layers(container)
+    return page
+
+
 def _v2_bitonal_page(data: bytes) -> Page:
     from .ccitt import encode_g4
     from .pdgccitt import decode_v2_bitonal
@@ -73,11 +89,7 @@ def _v2_bitonal_page(data: bytes) -> Page:
     parms = f"<< /K -1 /Columns {width} /Rows {height} /BlackIs1 true >>"
     page = Page(width, height, 300, "/DeviceGray", 1, g4,
                 "/CCITTFaxDecode", decode_parms=parms)
-    page.layers = [
-        ImageLayer(_jpeg_page(layer.data), layer.x, layer.y,
-                   layer.width, layer.height)
-        for layer in decoded.layers
-    ]
+    page.layers = _v2_layers(data)
     return page
 
 
@@ -105,14 +117,22 @@ def _djvu_page(data: bytes) -> Page:
 
 def _load_page(path: Path) -> Page:
     data = path.read_bytes()
+    container = None
     if data.startswith(b"HH"):
+        container = data
         from .pdgccitt import is_v2_bitonal
         if is_v2_bitonal(data):
             try:
                 return _v2_bitonal_page(data)
             except ValueError as exc:
                 raise UnsupportedPayload(path, "v2-bitonal") from exc
-        if data[0x0F] in (0x03, 0x04, 0x05):
+        if data[0x0F] == 0x00:
+            from .pdgccitt import extract_v2_00_payload
+            try:
+                data = extract_v2_00_payload(data)
+            except ValueError as exc:
+                raise UnsupportedPayload(path, "v2-00") from exc
+        elif data[0x0F] in (0x03, 0x04, 0x05):
             from .pdgccitt import decrypt_v2_tea
             try:
                 data = decrypt_v2_tea(data)
@@ -134,20 +154,22 @@ def _load_page(path: Path) -> Page:
                 raise UnsupportedPayload(path, "aa-jpeg") from exc
     kind = sniff(data[:16])
     if kind == "jpeg":
-        return _jpeg_page(data)
+        return _attach_v2_layers(_jpeg_page(data), container)
     if kind == "png":
         w, h, dpi, cs, bits, raw = png_decode(data)
         if bits == 1:
             from .ccitt import encode_g4  # noqa: PLC0415
             g4 = encode_g4(raw, w, h)
             parms = f"<< /K -1 /Columns {w} /Rows {h} /BlackIs1 true >>"
-            return Page(w, h, dpi, cs, 1, g4, "/CCITTFaxDecode",
-                        decode_parms=parms)
-        return Page(w, h, dpi, cs, bits, zlib.compress(raw), "/FlateDecode")
+            return _attach_v2_layers(
+                Page(w, h, dpi, cs, 1, g4, "/CCITTFaxDecode",
+                     decode_parms=parms), container)
+        return _attach_v2_layers(
+            Page(w, h, dpi, cs, bits, zlib.compress(raw), "/FlateDecode"), container)
     if kind == "tiff":
-        return _tiff_page(data)
+        return _attach_v2_layers(_tiff_page(data), container)
     if kind == "djvu":
-        return _djvu_page(data)
+        return _attach_v2_layers(_djvu_page(data), container)
     raise UnsupportedPayload(path, kind)
 
 
@@ -177,7 +199,7 @@ def book_supported(src_dir: Path) -> bool:
         from .pdgccitt import is_v2_bitonal
         if not is_aa_jpeg(header) and not is_v2_bitonal(header):
             if (len(header) >= 140
-                    and ((header[0x0E] == 0x4A and header[0x0F] in (0x03, 0x04))
+                    and ((header[0x0E] == 0x4A and header[0x0F] in (0x00, 0x03, 0x04))
                          or (header[0x0E] == 0x44 and header[0x0F] == 0x05)
                          or (header[0x0E] in (0x44, 0x4A)
                              and header[0x0F] == 0xAB))):

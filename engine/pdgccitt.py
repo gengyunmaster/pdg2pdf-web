@@ -28,7 +28,7 @@ class BitonalPage:
 
 def is_v2_bitonal(data: bytes) -> bool:
     return (len(data) >= 140 and data[:2] == b"HH"
-            and data[0x14] == 1 and data[0x0F] in (0x02, 0x11, 0xAA))
+            and data[0x14] == 1 and data[0x0F] in (0x00, 0x02, 0x03, 0x11, 0xAA))
 
 
 _TEA_DOMAINS = {
@@ -71,6 +71,15 @@ def decrypt_v2_tea(data: bytes) -> bytes:
         raise ValueError("invalid V2 TEA payload bounds")
     return _tea_decrypt(
         data[offset:offset + length], data[0x40:0x70], _TEA_DOMAINS[data[0x0F]])
+
+
+def extract_v2_00_payload(data: bytes) -> bytes:
+    if len(data) < 140 or not data.startswith(b"HH") or data[0x0F] != 0x00:
+        raise ValueError("not an unencrypted V2 PDG container")
+    offset, length = struct.unpack_from("<II", data, 0x18)
+    if offset < 140 or offset + length > len(data):
+        raise ValueError("invalid V2 00 payload bounds")
+    return data[offset:offset + length]
 
 
 def _v2_11_offsets(width: int, height: int, length: int,
@@ -211,8 +220,11 @@ def decode_v2_bitonal(data: bytes) -> BitonalPage:
     width, height = struct.unpack_from("<HH", data, 0x10)
     if not width or not height or offset + length > len(data):
         raise ValueError("invalid V2 bitonal bounds")
-    if data[0x0F] == 0x02:
-        payload = _tea_decrypt(data[offset:offset + length], data[0x40:0x70])
+    if data[0x0F] == 0x00:
+        payload = extract_v2_00_payload(data)
+    elif data[0x0F] in (0x02, 0x03):
+        payload = _tea_decrypt(
+            data[offset:offset + length], data[0x40:0x70], _TEA_DOMAINS[data[0x0F]])
     elif data[0x0F] == 0x11:
         payload = decrypt_v2_11(data)
     else:

@@ -4,16 +4,19 @@ from __future__ import annotations
 import random
 import struct
 import sys
+import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from engine.convert import _load_page  # noqa: E402
 from engine.pdfdoc import ImageLayer, Page, write_pdf  # noqa: E402
 from engine.pdgccitt import (  # noqa: E402
     _decode_ccitt, _tea_decrypt, _v2_11_offsets, decode_v2_bitonal,
-    decrypt_v2_11, decrypt_v2_tea,
+    decrypt_v2_11, decrypt_v2_tea, extract_v2_00_payload,
 )
 from engine.pdgdeal import (  # noqa: E402
     _AA, _AUX, _FIXED, _deal_decrypt, _deal_encrypt, _deal_schedules,
@@ -90,6 +93,36 @@ class BitonalTest(unittest.TestCase):
             decrypt_v2_tea(bytes(header) + ciphertext),
             bytes.fromhex("ffd8ffe000104a464946000101000001"),
         )
+
+    def test_v2_00_bitonal_container(self):
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0F], header[0x14] = 0x00, 1
+        struct.pack_into("<HH", header, 0x10, 8, 8)
+        struct.pack_into("<II", header, 0x18, 140, 8)
+        decoded = decode_v2_bitonal(bytes(header) + b"\xff" * 8)
+        self.assertEqual(decoded.pixels, b"\xff" * 8)
+
+    def test_v2_00_payload_passthrough(self):
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0F] = 0x00
+        struct.pack_into("<II", header, 0x18, 140, 4)
+        self.assertEqual(
+            extract_v2_00_payload(bytes(header) + b"\xff\xd8\xff\xe0"),
+            b"\xff\xd8\xff\xe0",
+        )
+
+    def test_v2_03_bitonal_container(self):
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0F], header[0x14] = 0x03, 1
+        struct.pack_into("<HH", header, 0x10, 8, 8)
+        struct.pack_into("<II", header, 0x18, 140, 8)
+        with mock.patch("engine.pdgccitt._tea_decrypt", return_value=b"\xff" * 8) as decrypt:
+            decoded = decode_v2_bitonal(bytes(header) + bytes(8))
+        decrypt.assert_called_once_with(bytes(8), bytes(48), b"SUPERSTA")
+        self.assertEqual(decoded.pixels, b"\xff" * 8)
 
     def test_v2_11_offsets(self):
         cases = (
@@ -171,6 +204,30 @@ class BitonalTest(unittest.TestCase):
 
 
 class LayeredPdfTest(unittest.TestCase):
+    def test_djvu_container_preserves_jpeg_layer(self):
+        base = b"AT&TFORM" + bytes(10)
+        body = struct.pack(">BHHB", 8, 16, 32, 1) + bytes((1, 0x11, 0))
+        jpeg = b"\xff\xd8\xff\xc0" + struct.pack(">H", len(body) + 2) + body
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0E], header[0x0F], header[0x14], header[0x15] = \
+            0x44, 0x05, 1, 1
+        struct.pack_into("<II", header, 0x18, 160, len(base))
+        record = struct.pack(
+            "<IHHHHII", 1, 1, 2, 3, 6, 160 + len(base), len(jpeg))
+        container = bytes(header) + record + base + jpeg
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "cov001.pdg"
+            path.write_bytes(container)
+            image = Page(32, 16, 300, "/DeviceGray", 1, b"", "/CCITTFaxDecode")
+            with mock.patch("engine.pdgccitt.decrypt_v2_tea", return_value=base), \
+                    mock.patch("engine.convert._djvu_page", return_value=image):
+                page = _load_page(path)
+        self.assertEqual(len(page.layers), 1)
+        layer = page.layers[0]
+        self.assertEqual((layer.x, layer.y, layer.width, layer.height), (1, 2, 2, 4))
+        self.assertEqual(layer.image.width_px, 32)
+
     def test_overlay_is_a_separate_image(self):
         base = Page(8, 8, 300, "/DeviceGray", 8,
                     zlib.compress(bytes(64)), "/FlateDecode")
