@@ -1,8 +1,8 @@
 """Engine orchestration: a folder of PDG pages -> one PDF.
 
-JPEG, PNG, bitonal TIFF, DjVu, and observed V2 02/03/04/05/11/AA/AB
-payloads are handled natively. Other containers and text-type books raise
-UnsupportedPayload for fallback.
+JPEG, PNG, bitonal TIFF, DjVu, and observed V2 00/02/03/04/05/11/1A/AA/AB
+payloads are handled natively. PDF fragments are merged with pypdf. Other
+containers and text-type books raise UnsupportedPayload for fallback.
 """
 from __future__ import annotations
 
@@ -187,7 +187,7 @@ def _normalize_width(pages: list[Page]) -> None:
 
 
 def book_supported(src_dir: Path) -> bool:
-    """True for supported images and observed V2 02/03/04/05/11/AA/AB payloads."""
+    """True for supported images and observed V2 00/02/03/04/05/11/1A/AA/AB payloads."""
     pages = list_pages(src_dir)
     if not pages:
         return False

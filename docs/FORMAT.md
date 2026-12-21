@@ -136,15 +136,21 @@ DjVu payloads.
 
 The 03, 04 and 05 variants use the same block transform as 02, but XOR the
 first eight bytes of the MD5 digest with a variant-specific constant before
-creating the four key words. The 03/04 samples recover complete JPEG streams.
-The 05 samples recover single-page DjVu documents.
+creating the four key words. The 03 samples recover either complete JPEG
+streams or black-first CCITT pages with optional JPEG layers. The 04 samples
+recover JPEG streams, and the 05 samples recover single-page DjVu documents.
 
 Direct and 05 DjVu pages are rasterized with DjVuLibre. Its PNM output retains
 bitonal, grayscale and RGB page types; bitonal rows are then encoded as G4 and
 the other types are compressed without changing their samples. DjVu INFO
-supplies the page density.
+supplies the page density. JPEG layer records on a DjVu container are retained
+as separate PDF images over the rasterized base.
 
-### 02 bitonal payloads
+### 00 and 02 bitonal payloads
+
+The 00 variant applies no payload transform. Its bitonal stream uses the same
+black-first CCITT representation described below; 00 containers with a JPEG
+payload instead contain a complete JPEG stream at the declared payload offset.
 
 The 02 bitonal variant derives a 128-bit key from MD5 of the 48-byte KeyData
 field at `0x40`. Its 16-round, four-word TEA-like transform is applied to
@@ -180,14 +186,30 @@ for every other distance. In the original payload, set `low` to
 `old[low] XOR old[low+stride]`. Reads beyond the declared payload are rejected.
 The resulting stream uses the same black-first CCITT variant as 02.
 
+### 1A Flate-compressed PDF fragments
+
+A container with payload tag `0x46` and family `0x1A` holds a zlib stream. Its
+recovery changes one byte at a position derived from the compressed length and
+two fixed lookup sequences. If `p` is that position and `a` is the adjustment,
+the reference position is `p//2 + a//2`. Unless both positions are equal, the
+byte at `p` is XORed with the byte at the reference position; `a` is then
+subtracted from it modulo 256. Out-of-range positions are rejected.
+
+Inflating the recovered stream produces a complete PDF document, often with
+multiple pages. Fragment filenames determine reading order. The native engine
+uses pypdf to append these pages without rasterization, preserving page boxes
+and content streams and importing fragment outlines. A BookInfo appendix, when
+present, uses the first fragment's page dimensions. Mixing PDF fragments and
+ordinary image pages in one book remains unsupported.
+
 ### Multilayer pages
 
 The number of additional image layers is at `0x15`. Layer records begin at
 `0x8C` and contain 20 bytes each: a type word, four u16 rectangle coordinates
 (`x`, `y`, `right`, `bottom`), and u32 payload offset/length fields. Observed
 type-1 layers contain complete JPEG streams. The PDF writer retains the base
-bitonal image and places each JPEG over it using the recorded top-left-origin
-rectangle; no layer is rasterized or recompressed.
+image and places each JPEG over it using the recorded top-left-origin
+rectangle; no JPEG layer is rasterized or recompressed.
 
 Unseen encryption families still raise a fallback signal. Machine/account-
 bound 6x and DRM variants are not implemented.

@@ -11,7 +11,8 @@ Linux Docker container; users only need a browser.
   password-protected archives (tried against a bundled word list) are handled.
   Member paths, file counts and expanded sizes are validated before extraction.
 - **Self-developed conversion engine by default** (`engine/`, standard-library
-  Python plus DjVuLibre for DjVu rasterization): PDG payload sniffing,
+  Python plus DjVuLibre for DjVu rasterization and pypdf for PDF fragment
+  merging): PDG payload sniffing,
   reading-order sorting, JPEG pass-through (including grayscale JPEG), PNG
   decoding (gray/RGB/palette, including low-bit-depth images), bitonal CCITT G4
   TIFF decoding, CCITT G4 bitonal encoding, uniform page width, nested PDF
@@ -20,9 +21,10 @@ Linux Docker container; users only need a browser.
   native engine, or the Windows Pdg2Pic program under Wine. The selected
   backend is persisted with the job and shown in its status.
 - **Automatic fallback** to the Wine wrapper for payload or encryption
-  variants the native engine does not support. Native V2 decoding covers the
-  observed 02/11/AA bitonal pages (including JPEG overlays), 03/04 JPEG,
-  05 DjVu, AA JPEG, and AB JPEG/DjVu containers (see `docs/FORMAT.md`).
+  variants the native engine does not support. Native decoding covers the
+  observed 00/02/03/11/AA bitonal pages (including JPEG overlays), 00/03/04
+  JPEG, 05 DjVu (including JPEG overlays), AA JPEG, AB JPEG/DjVu, and 1A
+  Flate-compressed PDF fragments (see `docs/FORMAT.md`).
 - **Optional OCR text layer for every user-selectable backend** (Tesseract,
   `chi_sim` + `eng`): the per-book checkbox adds selectable, searchable hidden
   text. Native conversions and the native CLI also honor `PDG2PDF_OCR=1`.
@@ -76,7 +78,8 @@ engine/         self-developed engine (spec in docs/FORMAT.md)
   pdgspec.py      payload sniffing, reading order, bookmark rules
   imgdec.py       PNG decoding (gray/RGB/1-bit/palette), JPEG info
   pdgdeal.py      fixed-key AA and derived-key AB DEAL decoding
-  pdgccitt.py     V2 TEA decryption and 02/11/AA bitonal/multilayer decoding
+  pdgccitt.py     V2 TEA decryption and 00/02/03/11/AA bitonal/multilayer decoding
+  pdgfrag.py      V2 1A Flate-compressed PDF fragment recovery
   ccitt.py        CCITT T.6 (G4) encoder + decoder
   djvu.py         DjVuLibre decoding and PNM normalization
   pdfdoc.py       minimal PDF writer (images, text pages, outlines)
@@ -202,9 +205,10 @@ list via `PDG2PDF_PASSWORD_LIST`.
 
 ## Native engine details
 
-The default engine is a standard-library Python implementation written
-from our own format analysis (`docs/FORMAT.md`), with DjVuLibre used for DjVu
-rasterization:
+The default engine is written from our own format analysis
+(`docs/FORMAT.md`). It uses the Python standard library for container and
+image processing, DjVuLibre for DjVu rasterization, and pypdf for PDF fragment
+merging:
 
 - Complete JPEG, PNG, bitonal TIFF and DjVu payloads are handled natively.
   JPEGs are embedded byte-for-byte the way the reference tool does (modulo the
@@ -214,14 +218,16 @@ rasterization:
 - Every page of a book is normalized to one width; bookmarks follow the
   reference rules (section first pages + body page numbers, `cov002` as back
   cover); `BookInfo.dat` becomes a searchable text page.
-- V2 02 bitonal pages are decoded with the recovered MD5/TEA and CCITT
-  variant; 11 uses its recovered two-byte payload restoration. AA pages use
-  fixed-key DEAL and AB pages derive a DEAL key from the header, including
-  the auxiliary 0x86 layer. Multilayer pages preserve the CCITT base and place
-  JPEG layers at their original rectangles. Unsupported containers raise a
+- V2 00 containers expose their payload directly; 02 and 03 bitonal pages use
+  the recovered MD5/TEA and CCITT variant. 11 uses its recovered two-byte
+  payload restoration. AA pages use fixed-key DEAL and AB pages derive a DEAL
+  key from the header, including the auxiliary 0x86 layer. Multilayer pages
+  preserve the base image and place JPEG layers at their original rectangles.
+  V2 1A fragments are restored, inflated and merged with pypdf without
+  rasterizing their original PDF content. Unsupported containers raise a
   fallback signal for `auto` rather than producing a partial PDF.
 
-The private calibration corpus currently contains 30 valid books. Native
+The private calibration corpus currently contains 39 valid books. Native
 checks cover page counts, image streams and complete Poppler rendering.
 Reference-tool differential results are tracked separately from native
 validation. JPEG streams are normally byte-identical after APP14 normalization.
@@ -326,8 +332,8 @@ the container port private on trusted-only installations.
 - [x] CCITT G4 encoding for bitonal pages
 - [x] OCR text layer (Tesseract), per-book option
 - [x] End-to-end and differential testing
-- [x] Observed encrypted V2 02/03/04/05/11/AA/AB container combinations,
-      bitonal layers and JPEG overlays
+- [x] Observed V2 00/02/03/04/05/11/1A/AA/AB container combinations,
+      bitonal layers, JPEG overlays, and PDF fragment merging
       (implementation and format notes in `engine/pdgdeal.py`,
       `engine/pdgccitt.py`, and `docs/FORMAT.md`)
 - [x] Direct and V2 05 DjVu payload support through DjVuLibre
