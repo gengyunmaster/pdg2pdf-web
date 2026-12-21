@@ -7,6 +7,7 @@ UnsupportedPayload for fallback.
 from __future__ import annotations
 
 import copy
+import io
 import os
 import pickle
 import struct
@@ -197,6 +198,9 @@ def book_supported(src_dir: Path) -> bool:
             header = source.read(140)
         from .pdgdeal import is_aa_jpeg
         from .pdgccitt import is_v2_bitonal
+        from .pdgfrag import is_pdf_fragment
+        if is_pdf_fragment(header):
+            continue
         if not is_aa_jpeg(header) and not is_v2_bitonal(header):
             if (len(header) >= 140
                     and ((header[0x0E] == 0x4A and header[0x0F] in (0x00, 0x03, 0x04))
@@ -224,6 +228,56 @@ def _bookinfo_lines(src_dir: Path) -> list[str]:
     return []
 
 
+def _convert_pdf_fragments(src_dir: Path, out_pdf: Path,
+                           pages_src: list[Path], ocr: bool) -> int:
+    try:
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.errors import PdfReadError
+    except ImportError as exc:
+        raise UnsupportedPayload(src_dir, "pypdf-missing") from exc
+    from .pdgfrag import decrypt_pdf_fragment
+    from .pdfdoc import write_pdf
+
+    writer = PdfWriter()
+    sources = []
+    for path in pages_src:
+        try:
+            pdf = decrypt_pdf_fragment(path.read_bytes())
+            stream = io.BytesIO(pdf)
+            reader = PdfReader(stream)
+        except (PdfReadError, ValueError) as exc:
+            raise UnsupportedPayload(path, "pdf-fragment") from exc
+        if reader.is_encrypted:
+            raise UnsupportedPayload(path, "encrypted-pdf-fragment")
+        if not len(reader.pages):
+            raise UnsupportedPayload(path, "empty-pdf-fragment")
+        writer.append(reader, import_outline=True)
+        sources.append((stream, reader))
+
+    info = _bookinfo_lines(src_dir)
+    if info:
+        if len(writer.pages):
+            first = writer.pages[0]
+            width, height = float(first.mediabox.width), float(first.mediabox.height)
+        else:
+            width, height = 595.0, 842.0
+        stream = io.BytesIO(write_pdf([
+            TextPage(info, width_pt=width, height_pt=height)
+        ]))
+        reader = PdfReader(stream)
+        writer.add_page(reader.pages[0])
+        sources.append((stream, reader))
+
+    out_pdf.parent.mkdir(parents=True, exist_ok=True)
+    with out_pdf.open("wb") as output:
+        writer.write(output)
+    page_count = len(writer.pages)
+    if ocr:
+        from .ocr import ocr_pdf
+        ocr_pdf(out_pdf)
+    return page_count
+
+
 def convert_book(src_dir: Path, out_pdf: Path,
                  ocr: bool | None = None) -> int:
     if ocr is None:
@@ -231,6 +285,16 @@ def convert_book(src_dir: Path, out_pdf: Path,
     pages_src = list_pages(src_dir)
     if not pages_src:
         raise UnsupportedPayload(src_dir, None)
+    from .pdgfrag import is_pdf_fragment
+    fragment_flags = []
+    for path in pages_src:
+        with path.open("rb") as source:
+            fragment_flags.append(is_pdf_fragment(source.read(140)))
+    if any(fragment_flags):
+        if not all(fragment_flags):
+            path = pages_src[fragment_flags.index(False)]
+            raise UnsupportedPayload(path, "mixed-pdf-fragments")
+        return _convert_pdf_fragments(src_dir, out_pdf, pages_src, ocr)
     spool = sum(path.stat().st_size for path in pages_src) >= SPOOL_THRESHOLD
     with tempfile.TemporaryDirectory(prefix="pdg-spool-") as temp:
         pages: list[Page] = []
