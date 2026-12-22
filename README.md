@@ -23,7 +23,7 @@ Linux Docker container; users only need a browser.
 - **Automatic fallback** to the Wine wrapper for payload or encryption
   variants the native engine does not support. Native decoding covers the
   observed 00/02/03/11/AA bitonal pages (including JPEG overlays), 00/03/04
-  JPEG, 05 DjVu (including JPEG overlays), AA JPEG, AB JPEG/DjVu, and 1A
+  JPEG, 05 DjVu (including JPEG overlays), AA JPEG/DjVu, AB JPEG/DjVu, and 1A
   Flate-compressed PDF fragments (see `docs/FORMAT.md`).
 - **Optional OCR text layer for every user-selectable backend** (Tesseract,
   `chi_sim` + `eng`): the per-book checkbox adds selectable, searchable hidden
@@ -227,7 +227,7 @@ merging:
   rasterizing their original PDF content. Unsupported containers raise a
   fallback signal for `auto` rather than producing a partial PDF.
 
-The private calibration corpus currently contains 39 valid books. Native
+The private calibration corpus currently contains 48 valid books. Native
 checks cover page counts, image streams and complete Poppler rendering.
 Reference-tool differential results are tracked separately from native
 validation. JPEG streams are normally byte-identical after APP14 normalization.

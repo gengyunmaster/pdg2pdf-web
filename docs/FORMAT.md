@@ -122,6 +122,9 @@ function. Only the first 544 payload bytes are transformed: within each
 left unchanged. A header marked with auxiliary type `0x86` requires an
 additional fixed-key DEAL pass before the AA pass and a 49-pixel width
 correction. JPEG data after the encrypted prefix remains byte-for-byte intact.
+AA containers with payload tag `0x44` instead carry DjVu documents after the
+same recovery; the tag keeps them out of the CCITT bitonal path. DjVu pages are
+then decoded by DjVuLibre and bitonal masks are encoded as G4.
 
 ### AB payloads
 
@@ -139,6 +142,9 @@ first eight bytes of the MD5 digest with a variant-specific constant before
 creating the four key words. The 03 samples recover either complete JPEG
 streams or black-first CCITT pages with optional JPEG layers. The 04 samples
 recover JPEG streams, and the 05 samples recover single-page DjVu documents.
+A base payload that already starts with `AT&TFORM` is passed through without
+the TEA transform. This covers short, unencrypted DjVu pages even when the
+family tag is 05.
 
 Direct and 05 DjVu pages are rasterized with DjVuLibre. Its PNM output retains
 bitonal, grayscale and RGB page types; bitonal rows are then encoded as G4 and
