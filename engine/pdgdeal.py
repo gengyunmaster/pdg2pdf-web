@@ -213,10 +213,14 @@ def is_aa_jpeg(data: bytes) -> bool:
     return is_aa_container(data) and data[0x0E] == 0x4A
 
 
+def is_aa_djvu(data: bytes) -> bool:
+    return is_aa_container(data) and data[0x0E] == 0x44
+
+
 def decrypt_aa_payload(data: bytes) -> bytes:
     """Recover the first payload from an AA container."""
     if not is_aa_container(data):
-        raise ValueError("not an AA JPEG PDG container")
+        raise ValueError("not an AA PDG container")
     offset, length = struct.unpack_from("<II", data, 0x18)
     if offset < 140 or length < 544 or offset + length > len(data):
         raise ValueError("invalid AA PDG payload bounds")
@@ -237,6 +241,15 @@ def decrypt_aa_jpeg(data: bytes) -> bytes:
     payload = decrypt_aa_payload(data)
     if not payload.startswith(b"\xff\xd8\xff"):
         raise ValueError("AA PDG decryption did not produce a JPEG")
+    return payload
+
+
+def decrypt_aa_djvu(data: bytes) -> bytes:
+    if not is_aa_djvu(data):
+        raise ValueError("not an AA DjVu PDG container")
+    payload = decrypt_aa_payload(data)
+    if not payload.startswith(b"AT&TFORM"):
+        raise ValueError("AA PDG decryption did not produce DjVu")
     return payload
 
 

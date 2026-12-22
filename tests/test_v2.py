@@ -12,15 +12,15 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from engine.convert import _load_page  # noqa: E402
+from engine.convert import _load_page, book_supported  # noqa: E402
 from engine.pdfdoc import ImageLayer, Page, write_pdf  # noqa: E402
 from engine.pdgccitt import (  # noqa: E402
     _decode_ccitt, _tea_decrypt, _v2_11_offsets, decode_v2_bitonal,
-    decrypt_v2_11, decrypt_v2_tea, extract_v2_00_payload,
+    decrypt_v2_11, decrypt_v2_tea, extract_v2_00_payload, is_v2_bitonal,
 )
 from engine.pdgdeal import (  # noqa: E402
     _AA, _AUX, _FIXED, _deal_decrypt, _deal_encrypt, _deal_schedules,
-    decrypt_aa_jpeg, decrypt_ab_payload,
+    decrypt_aa_djvu, decrypt_aa_jpeg, decrypt_ab_payload, is_aa_djvu,
 )
 from scripts.pdfimg import extract_images  # noqa: E402
 
@@ -52,6 +52,35 @@ class DealTest(unittest.TestCase):
             encrypted[position:position + 16] = block
         container = bytes(header + encrypted)
         self.assertEqual(decrypt_aa_jpeg(container), plaintext)
+    def test_aa_djvu_roundtrip_and_dispatch(self):
+        rng = random.Random(84)
+        plaintext = b"AT&TFORM" + bytes(
+            rng.randrange(256) for _ in range(576 - 8)
+        )
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0E], header[0x0F], header[0x14] = 0x44, 0xAA, 1
+        header[0x38], header[0x39] = 2, 0x86
+        struct.pack_into("<II", header, 0x18, 140, len(plaintext))
+        encrypted = bytearray(plaintext)
+        for position in range(0, 544, 32):
+            block = _deal_encrypt(plaintext[position:position + 16], _AA)
+            block = _deal_encrypt(block, _AUX)
+            encrypted[position:position + 16] = block
+        container = bytes(header + encrypted)
+        self.assertTrue(is_aa_djvu(container))
+        self.assertFalse(is_v2_bitonal(container))
+        self.assertEqual(decrypt_aa_djvu(container), plaintext)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "000003.pdg"
+            path.write_bytes(container)
+            self.assertTrue(book_supported(Path(temp)))
+            image = Page(704, 1120, 150, "/DeviceGray", 1, b"", "/CCITTFaxDecode")
+            with mock.patch("engine.convert._djvu_page", return_value=image) as decode:
+                page = _load_page(path)
+        decode.assert_called_once_with(plaintext)
+        self.assertIs(page, image)
+
     def test_generic_deal_schedule_matches_aa(self):
         self.assertEqual(_deal_schedules(_FIXED), _AA)
 
@@ -93,6 +122,14 @@ class BitonalTest(unittest.TestCase):
             decrypt_v2_tea(bytes(header) + ciphertext),
             bytes.fromhex("ffd8ffe000104a464946000101000001"),
         )
+
+    def test_v2_05_raw_djvu_passthrough(self):
+        header = bytearray(140)
+        header[:2] = b"HH"
+        header[0x0F] = 0x05
+        payload = b"AT&TFORM" + bytes(16)
+        struct.pack_into("<II", header, 0x18, 140, len(payload))
+        self.assertEqual(decrypt_v2_tea(bytes(header) + payload), payload)
 
     def test_v2_00_bitonal_container(self):
         header = bytearray(140)

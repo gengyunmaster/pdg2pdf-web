@@ -27,7 +27,7 @@ class BitonalPage:
 
 
 def is_v2_bitonal(data: bytes) -> bool:
-    return (len(data) >= 140 and data[:2] == b"HH"
+    return (len(data) >= 140 and data[:2] == b"HH" and data[0x0E] == 0x00
             and data[0x14] == 1 and data[0x0F] in (0x00, 0x02, 0x03, 0x11, 0xAA))
 
 
@@ -69,8 +69,10 @@ def decrypt_v2_tea(data: bytes) -> bytes:
     offset, length = struct.unpack_from("<II", data, 0x18)
     if offset < 140 or offset + length > len(data):
         raise ValueError("invalid V2 TEA payload bounds")
-    return _tea_decrypt(
-        data[offset:offset + length], data[0x40:0x70], _TEA_DOMAINS[data[0x0F]])
+    payload = data[offset:offset + length]
+    if payload.startswith(b"AT&TFORM"):
+        return payload
+    return _tea_decrypt(payload, data[0x40:0x70], _TEA_DOMAINS[data[0x0F]])
 
 
 def extract_v2_00_payload(data: bytes) -> bytes:

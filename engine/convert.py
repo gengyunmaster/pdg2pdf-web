@@ -146,13 +146,21 @@ def _load_page(path: Path) -> Page:
             except ValueError as exc:
                 raise UnsupportedPayload(path, "ab-payload") from exc
         else:
-            from .pdgdeal import decrypt_aa_jpeg, is_aa_jpeg
-            if not is_aa_jpeg(data):
+            from .pdgdeal import (
+                decrypt_aa_djvu, decrypt_aa_jpeg, is_aa_djvu, is_aa_jpeg,
+            )
+            if is_aa_djvu(data):
+                try:
+                    data = decrypt_aa_djvu(data)
+                except ValueError as exc:
+                    raise UnsupportedPayload(path, "aa-djvu") from exc
+            elif not is_aa_jpeg(data):
                 raise UnsupportedPayload(path, "encrypted-v2")
-            try:
-                data = decrypt_aa_jpeg(data)
-            except ValueError as exc:
-                raise UnsupportedPayload(path, "aa-jpeg") from exc
+            else:
+                try:
+                    data = decrypt_aa_jpeg(data)
+                except ValueError as exc:
+                    raise UnsupportedPayload(path, "aa-jpeg") from exc
     kind = sniff(data[:16])
     if kind == "jpeg":
         return _attach_v2_layers(_jpeg_page(data), container)
@@ -196,19 +204,20 @@ def book_supported(src_dir: Path) -> bool:
             continue
         with page.open("rb") as source:
             header = source.read(140)
-        from .pdgdeal import is_aa_jpeg
+        from .pdgdeal import is_aa_djvu, is_aa_jpeg
         from .pdgccitt import is_v2_bitonal
         from .pdgfrag import is_pdf_fragment
         if is_pdf_fragment(header):
             continue
-        if not is_aa_jpeg(header) and not is_v2_bitonal(header):
-            if (len(header) >= 140
-                    and ((header[0x0E] == 0x4A and header[0x0F] in (0x00, 0x03, 0x04))
-                         or (header[0x0E] == 0x44 and header[0x0F] == 0x05)
-                         or (header[0x0E] in (0x44, 0x4A)
-                             and header[0x0F] == 0xAB))):
-                continue
-            return False
+        if is_aa_jpeg(header) or is_aa_djvu(header) or is_v2_bitonal(header):
+            continue
+        if (len(header) >= 140
+                and ((header[0x0E] == 0x4A and header[0x0F] in (0x00, 0x03, 0x04))
+                     or (header[0x0E] == 0x44 and header[0x0F] == 0x05)
+                     or (header[0x0E] in (0x44, 0x4A)
+                         and header[0x0F] == 0xAB))):
+            continue
+        return False
     return True
 
 
